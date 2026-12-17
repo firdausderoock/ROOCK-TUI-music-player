@@ -15,9 +15,11 @@ Status values: pending · in_progress · blocked · verified. Evidence = command
 | T09 | library | verified | dcac592: lofty metadata + cover; fixture table, missing-tag fallback |
 | T10 | lead | verified | merged; async cover loading, `c` cycles art; pty captures docs/captures/m2/ show cover in half-block + ASCII, circular, waterfall |
 | T11 | library | verified | da3f3df: SQLite (bundled) schema v1, search, favorites, history, playlists, M3U, session; 10k insert 55 ms / search 1 ms (release, measured) |
-| T12 | tui | in_progress | library panel UI behind `ui::library` contract |
-| T13 | lead | in_progress | DB wired in app.rs: upsert on import, history, favorites (B), session restore (no autoplay) |
-| T14–T16 | — | pending | |
+| T12 | tui | verified | 1eda540: library panel (8 views), live search, playlists, M3U import/export UI; 11 ui_library tests |
+| T13 | lead | verified | DB wired in app.rs (upsert on import, history, favorites, session restore w/o autoplay); pty: library views → album → play, search, restore 12/10000-track sessions. Captures docs/captures/m3/ |
+| T14 | qa | in_progress | macOS ARM64 full gate + pty smoke; x86_64-apple-darwin cross-build run under Rosetta; perf measured (README); Linux/Windows cross-check blocked by bundled SQLite C toolchain → native CI pending push authorization |
+| T15 | lead | in_progress | scripts/package.sh → dist/ tarballs + sha256 for both macOS targets (local, not published) |
+| T16 | lead | pending | optional features; needs separate approved scope |
 
 ## Blockers / gaps
 - WavPack/WMA/DSD: no pure-Rust decoder in stack → unsupported (optional formats).

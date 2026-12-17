@@ -63,6 +63,11 @@ Visualizers: `spectrum waveform mirror circular oscilloscope waterfall`.
 File browser: ↑↓ move, Enter play/open, ← parent, Space select, `a` enqueue, `A` select all, `.` hidden files,
 `/` filter, `~` home, `\` root (Windows: drive list), Esc close. Typing in the browser never triggers playback keys.
 
+Library panel (Tab): views All tracks · Albums · Artists · Genres · Folders · Favorites · Recent · Playlists.
+Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `p` add to playlist, `s` sort. Playlists: `n` new,
+`r` rename, `x` delete, `D` remove item, `K`/`J` reorder, `w` save queue as playlist, `e` export M3U8,
+`i` import M3U/M3U8. `/` live search (title, artist, album, genre, path); search and name prompts take every key.
+
 ## Codec compatibility
 
 Measured by `cargo test --test codecs` on synthetic fixtures (`scripts/gen_fixtures.sh`; L = 440 Hz, R = 1 kHz):
@@ -99,6 +104,39 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
   Linux `~/.config/roock/`, Windows `%APPDATA%\deroock\roock\config\`). Invalid values fall back to defaults.
 - Log: `roock.log` in the platform data dir (never printed into the TUI).
 - ROOCK never modifies or deletes your music files; the library stores paths only.
+
+## Platform status
+
+| Target | Build | Automated tests | Real terminal + audio |
+|---|---|---|---|
+| macOS ARM64 (`aarch64-apple-darwin`) | ✅ local | ✅ local (incl. real-device engine test) | ✅ pty-driven smoke, CoreAudio 48 kHz |
+| macOS x86_64 (`x86_64-apple-darwin`) | ✅ local cross-build | — | ✅ ran under Rosetta 2 (playback + visualizer) |
+| Linux x86_64 / ARM64 | CI workflow written, not yet run | not run | not tested |
+| Windows x86_64 / ARM64 | CI workflow written, not yet run | not run | not tested |
+
+Cross-checking Linux/Windows from macOS stops at the bundled SQLite C build (no target C toolchain); native
+CI runners are the intended path. A headless CI run proves compilation and tests, not audible output.
+
+## Performance (measured)
+
+Apple Silicon, release build, `scripts/smoke_pty.py` (CPU% / RSS as reported by `ps`):
+
+| Scenario | Result |
+|---|---|
+| Playback, spectrum, 30 FPS | ≈ 2 % CPU, 27 MB RSS |
+| Playback, fullscreen / other modes | 1.6–1.8 % CPU |
+| Paused (idle redraw 4 FPS) | ≈ 0.1 % CPU |
+| Import 10,000 files (recursive scan + tags + SQLite upsert) | ≤ 0.47 s until "Added 10000", 34 MB RSS |
+| Restore 10,000-track session at startup | ≤ 0.47 s |
+| SQLite: insert 10k / re-upsert 10k / 3-word search | 55 ms / 33 ms / 1 ms |
+| Quit (terminal restored) | 0.02 s |
+
+The 10k benchmark uses hard links to one 2 s FLAC fixture, so tag reading is best-case.
+
+## Release
+
+`scripts/package.sh [target...]` builds `dist/roock-<version>-<target>.tar.gz` plus a SHA-256 file. CI uploads
+per-platform binaries as workflow artifacts. Nothing is published automatically.
 
 ## Screens
 
