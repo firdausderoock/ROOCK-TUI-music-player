@@ -135,6 +135,8 @@ pub struct Runtime {
     import: Option<Import>,
     /// Consecutive failed loads, to stop skipping when every file fails.
     load_errors: usize,
+    art_tx: mpsc::Sender<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
+    art_rx: Receiver<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
 }
 
 impl Runtime {
@@ -159,6 +161,7 @@ impl Runtime {
             path: track.path.clone(),
             start_paused: false,
         });
+        self.load_artwork(track.path.clone());
         self.app.now_playing = Some(track);
     }
 
@@ -304,6 +307,30 @@ impl Runtime {
                 }
             }
             Action::ToggleHelp => app.show_help = !app.show_help,
+            Action::CycleArtwork => {
+                app.config.artwork = app.config.artwork.next();
+                app.status = Some(format!("Artwork: {:?}", app.config.artwork));
+            }
+        }
+    }
+
+    /// Decode the cover off the UI thread; result arrives via `art_rx`.
+    fn load_artwork(&mut self, path: PathBuf) {
+        self.app.artwork = None;
+        let tx = self.art_tx.clone();
+        std::thread::spawn(move || {
+            let art = metadata::read_cover(&path)
+                .and_then(|b| crate::ui::artwork::Artwork::from_bytes(&b));
+            let _ = tx.send((path, art));
+        });
+    }
+
+    fn poll_artwork(&mut self) {
+        while let Ok((path, art)) = self.art_rx.try_recv() {
+            // Drop results for tracks that are no longer playing.
+            if self.app.now_playing.as_ref().map(|t| &t.path) == Some(&path) {
+                self.app.artwork = art.map(std::sync::Arc::new);
+            }
         }
     }
 
@@ -539,12 +566,15 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     if !app.audio_ok {
         app.status = Some("No audio output device found — playback disabled".into());
     }
+    let (art_tx, art_rx) = mpsc::channel();
     let mut rt = Runtime {
         app,
         audio,
         dsp,
         import: None,
         load_errors: 0,
+        art_tx,
+        art_rx,
     };
     rt.send(AudioCommand::SetVolume(config.volume as f32 / 100.0));
     rt.send(AudioCommand::SetMuted(config.muted));
@@ -586,6 +616,7 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyh
         }
         rt.poll_audio();
         rt.poll_import();
+        rt.poll_artwork();
         if dirty || last_draw.elapsed() >= frame {
             rt.app.vis = rt.dsp.snapshot();
             terminal.draw(|f| crate::ui::draw(f, &rt.app))?;
