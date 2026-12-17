@@ -127,7 +127,7 @@ fn main_view_text_80x24() {
     assert!(t.contains("QUEUE"));
     assert!(t.contains("Press O to open files"));
     assert!(t.contains("by deroock"));
-    assert!(t.contains("[O] Open [SPACE] Play [V] Visualizer [/] Search [?] Help [Q] Quit"));
+    assert!(t.contains("[O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit"));
     assert!(t.contains("SPECTRUM"));
 
     let mut app = populated();

@@ -51,6 +51,17 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("/", "Filter"),
     ("~  \\", "Home / root (drives)"),
     ("Esc q o", "Close"),
+    ("", "LIBRARY (Tab to focus)"),
+    ("Enter  → l", "Open / play list from track"),
+    ("Esc ← h Backspace", "Back one level"),
+    ("a  A", "Enqueue track / all listed"),
+    ("p", "Add track to playlist"),
+    ("s", "Sort (All tracks)"),
+    ("/", "Search (Enter keep, Esc close)"),
+    ("n  r  x Del", "New / rename / delete playlist"),
+    ("K  J  D Del", "Move / remove playlist item"),
+    ("w", "Save queue as playlist"),
+    ("e  i", "Export M3U8 / import M3U"),
 ];
 
 pub fn render(frame: &mut Frame, area: Rect, theme: &Theme) {
