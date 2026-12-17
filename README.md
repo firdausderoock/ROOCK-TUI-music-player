@@ -4,40 +4,114 @@
 
 > Your music. Your terminal. Your rules.
 
-`roock` is an offline music player that runs entirely inside your terminal: internal file browser, native audio
-output, colored ASCII/Unicode artwork and audio-reactive visualizers driven by the actual playback PCM.
-No browser, no GUI window, no ffmpeg/CAVA/Python/Node at runtime.
+`roock` is an offline music player that runs entirely inside your terminal: built-in file browser, native audio
+output, colored ASCII/Unicode cover art, a SQLite music library with playlists, and audio-reactive visualizers
+driven by the PCM that is actually playing. No browser, no GUI window, no ffmpeg/CAVA/Python/Node at runtime,
+no account, no network.
 
-## Install / build
+```text
+ R O O C K   Your music. Your terminal. Your rules.                        ▶ PLAYING  ⇄ SHUF  ↻ OFF  VOL 70%
+╭ QUEUE · 1 ───────────────────────────────╮╭ SPECTRUM ────────────────────────────────────────────── ● LIVE ╮
+│▶ Sine Test — deroock                00:02││                            ▃       ▃                           │
+│                                          ││                            █       █                           │
+│                                          ││                          ▅ █     ▆ █                           │
+│                                          ││▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ █ █ ▁ ▁ █ █ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ │
+│                                          ││20Hz          100     250   500     1kHz    2.5k  5k       20kHz│
+╰──────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────╯
+```
+
+<sub>A real capture (trimmed) of the release binary in a pseudo-terminal. Those two spikes are the test file's
+440 Hz and 1 kHz tones, landing where they should on the log axis.</sub>
+
+## Fun facts
+
+- **The name is a backronym.** ROOCK came first (from deroock), and *Rust Offline Orchestrated Console Kit* was
+  made to fit it afterwards.
+- **It's tuned to A4.** Every test fixture plays 440 Hz (concert A) in the left channel and 1 kHz in the right.
+  The codec tests decode each format in full and check that both tones come out at the right frequencies.
+- **The visualizer isn't faking it.** Many terminal visualizers animate random bars. ROOCK copies the samples
+  from the audio callback into a lock-free ring, and a separate thread runs a 4096-point FFT into 64
+  log-spaced bands. If the music is silent, so are the bars.
+- **It barely notices it's running.** About 2 % CPU and 27 MB of RAM while playing with the spectrum at 30 FPS,
+  and about 0.1 % CPU when paused.
+- **10,000 songs in under half a second.** Scanning, tagging and indexing a 10k-file folder into SQLite took
+  ≤ 0.47 s in the benchmark. The benchmark cheats a little: it uses 10k hard links to one file.
+- **Quitting takes 20 ms,** and your terminal is always handed back clean, even after a panic.
+- **One binary, two CPU architectures.** The macOS universal build packs native arm64 and x86_64 code (about
+  9 MB together) and doesn't need Rosetta.
+- **It never touches your music.** The library stores paths only; nothing ever writes to, renames or deletes
+  your audio files.
+- **About 9,600 lines of Rust** and 100+ automated tests, from the decoder to the screen.
+- **Built by a team of AI agents.** It was planned on a Kanban board and built by
+  [Hermes Agent](https://hermes-agent.nousresearch.com) profiles (lead, designer, developer and tester), with
+  deroock calling the shots.
+
+## Install
 
 **macOS first** (Apple Silicon and Intel, macOS 11+). Linux and Windows support is planned for a later release;
 the code is portable but not yet tested there.
 
-Download `roock-<version>-universal-apple-darwin.tar.gz` (runs natively on both Mac types), check it against
-its `.sha256`, unpack, then:
+### Option 1: with Cargo (recommended)
+
+You need [Rust](https://rustup.rs) (stable) and the Xcode Command Line Tools (`xcode-select --install`).
 
 ```sh
-xattr -d com.apple.quarantine roock   # binary is ad-hoc signed, not notarized
+cargo install --locked --git https://github.com/firdausderoock/ROOCK-TUI-music-player
+roock ~/Music
+```
+
+This installs `roock` into `~/.cargo/bin`, which rustup adds to your `PATH`.
+
+### Option 2: build from source
+
+```sh
+git clone https://github.com/firdausderoock/ROOCK-TUI-music-player.git
+cd ROOCK-TUI-music-player
+cargo build --release --locked
+./target/release/roock ~/Music
+
+# optional: make it available everywhere
+sudo cp target/release/roock /usr/local/bin/
+```
+
+Packaging (maintainers): `scripts/package.sh` writes arm64, x86_64 and universal tarballs plus `.sha256` files
+to `dist/`.
+
+### Option 3: prebuilt binary
+
+When a release is published on the [Releases](https://github.com/firdausderoock/ROOCK-TUI-music-player/releases)
+page, download `roock-<version>-universal-apple-darwin.tar.gz` (it runs natively on both Mac types) and check it
+against its `.sha256`. Then:
+
+```sh
+tar xzf roock-*-universal-apple-darwin.tar.gz
+xattr -d com.apple.quarantine roock   # the binary is ad-hoc signed, not notarized
 ./roock
 ```
 
-From source (Rust stable, tested 1.100.1; Xcode Command Line Tools):
+### Uninstall
 
 ```sh
-cargo build --release --locked
-./target/release/roock
-scripts/package.sh                # dist/: arm64, x86_64 and universal tarballs + sha256
+cargo uninstall roock                 # or: sudo rm /usr/local/bin/roock
+rm -rf ~/Library/Application\ Support/dev.deroock.roock   # config, library database, log
 ```
 
-Platform prerequisites:
+### Platform prerequisites
 
 | Platform | Build needs | Runtime |
 |---|---|---|
-| macOS (ARM64, x86_64) — supported | Xcode Command Line Tools | CoreAudio (built in) |
-| Linux — planned | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
-| Windows 10/11 — planned | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
+| macOS (ARM64, x86_64): supported | Xcode Command Line Tools | CoreAudio (built in) |
+| Linux: planned | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
+| Windows 10/11: planned | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
 
-SQLite is compiled in (`rusqlite` `bundled`); no system library needed.
+SQLite is compiled in (`rusqlite` `bundled`), so no system library is needed.
+
+### First run in 30 seconds
+
+1. Open Terminal (or iTerm2, WezTerm, Ghostty, Kitty or Alacritty). Truecolor terminals look best.
+2. Run `roock ~/Music`, or just `roock` and press `O` to browse.
+3. Press `Space` to play or pause, `n`/`p` to skip, `+`/`-` for volume, `v` for the next visualizer, `t` for the
+   next theme, `Tab` for the library and `?` for help. Press `q` to quit.
 
 ## Usage
 
@@ -54,7 +128,9 @@ roock --list-devices                    # audio outputs
 roock --device "AirPods" song.flac      # pick an output for this run (name or part of it)
 ```
 
-Themes: `cyberpunk matrix dracula sunset monochrome nord gruvbox catppuccin`.
+Themes: `cyberpunk matrix dracula sunset monochrome nord gruvbox catppuccin`. Press `T` to cycle them live,
+start with `--theme <name>`, or set `theme = "nord"` in the config. More themes (aura, all four Catppuccin
+flavours, gruvbox-light) and a redesigned layout are in progress on `feature/aura-ui`.
 Visualizers: `spectrum waveform mirror circular oscilloscope waterfall`.
 
 ## Controls
@@ -190,4 +266,4 @@ compilation and decoding, not audible output.
 
 ## License
 
-Pending owner decision.
+Not chosen yet. Until a license is added, the code is visible but all rights are reserved by the author.
