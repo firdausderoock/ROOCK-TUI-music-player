@@ -1,0 +1,32 @@
+ R O O C K   Your music. Your terminal. Your rules.                        ▶ PLAYING  ⇄ SHUF  ↻ OFF  VOL 70%  
+╭ QUEUE · 12 ──────────────────────────────╮╭ NOW PLAYING ───────────────────────────────────────────────────╮
+│  corrupt                                 ││   ▄▄███▄▄   Sine Test                                          │
+│  sine                               00:02││  ██▀   ▀██  deroock · ROOCK Fixtures (2026)                    │
+│  Sine Test                          00:02││ ██   ●   ██ VORBIS · 44.1 kHz · stereo · 112 kbps              │
+│  S╭ HELP · press ? or Esc to close ───────────────────────────────────────────────────────────────────╮    │
+│  S│PLAYBACK                                          v                    Cycle visualizer            │    │
+│  S│Space                Play / pause                 f                    Fullscreen visualizer       │────╯
+│▶ S│x                    Stop                         t                    Cycle theme                 │IVE ╮
+│  S│Enter                Play queue item              Tab  Shift+Tab       Switch panel                │    │
+│  S│n / p                Next / previous              ?                    Toggle help                 │    │
+│  S│← h  → l             Seek -5s / +5s               Esc                  Close / back                │    │
+│  S│Shift+← H  Shift+→ L Seek -30s / +30s             q  Ctrl+C            Quit                        │    │
+│  u│+ =  /  -            Volume up / down             FILE BROWSER                                     │⢄⣀⡠⠊│
+│   │m                    Mute                         ↑ k  ↓ j             Move                        │    │
+│   │s                    Shuffle                      Enter                Play file(s) / open folder  │    │
+│   │r                    Repeat off/all/one           → l                  Open folder                 │    │
+│   │QUEUE                                             ← h  Backspace       Parent folder               │    │
+│   │↑ k  ↓ j             Move cursor                  Space                Select / unselect           │    │
+│   │PgUp PgDn Home End   Page / jump                  a                    Add selection to queue      │    │
+│   │Ctrl+↑ K  Ctrl+↓ J   Move item up / down          A  Ctrl+A            Select all files            │    │
+│   │d  Del               Remove from queue            .                    Show hidden files           │ ⡰⢢ │
+│   │b                    Favorite                     /                    Filter                      │⠓⠁ ⠓│
+│   │VIEW                                              ~  \                 Home / root (drives)        │    │
+│   │o                    Open file browser            Esc q o              Close                       │    │
+│   │/                    Search                                                                        │    │
+╰───╰───────────────────────────────────────────────────────────────────────────────────────────────────╯────╯
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│Cannot play corrupt.mp3: unsupported or corrupt file: unsupported feature: core (probe): no suitable format…│
+│▶ 00:00 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●───────────────────────────────────────────────── 00:02   VOL 70%│
+│[O] Open [SPACE] Play [V] Visualizer [/] Search [?] Help [Q] Quit                                           │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
