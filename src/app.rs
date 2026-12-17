@@ -49,6 +49,8 @@ pub struct App {
     /// False when no output device could be opened.
     pub audio_ok: bool,
     pub should_quit: bool,
+    /// Decoded, pre-downscaled cover of the current track (None = placeholder).
+    pub artwork: Option<std::sync::Arc<crate::ui::artwork::Artwork>>,
 }
 
 impl App {

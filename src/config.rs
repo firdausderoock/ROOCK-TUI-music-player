@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{RepeatMode, VisMode};
+use crate::types::{ArtMode, RepeatMode, VisMode};
 
 pub const THEMES: &[&str] = &[
     "cyberpunk",
@@ -33,6 +33,7 @@ pub struct Config {
     pub repeat: RepeatMode,
     pub show_hidden: bool,
     pub last_dir: Option<PathBuf>,
+    pub artwork: ArtMode,
 }
 
 impl Default for Config {
@@ -50,6 +51,7 @@ impl Default for Config {
             repeat: RepeatMode::Off,
             show_hidden: false,
             last_dir: None,
+            artwork: ArtMode::HalfBlock,
         }
     }
 }

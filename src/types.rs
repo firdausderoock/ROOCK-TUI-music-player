@@ -128,6 +128,40 @@ impl VisMode {
     }
 }
 
+/// Cover art rendering style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtMode {
+    /// Two pixels per cell with `▀` + fg/bg colors.
+    #[default]
+    HalfBlock,
+    /// Colored ASCII luminance ramp.
+    Ascii,
+    /// Braille dots (2x4 per cell), colored by average.
+    Braille,
+    /// Full-cell colored blocks.
+    Blocks,
+    /// ASCII ramp without color.
+    Mono,
+    /// Never show covers; always the vinyl placeholder.
+    Off,
+}
+
+impl ArtMode {
+    pub const ALL: [ArtMode; 6] = [
+        Self::HalfBlock,
+        Self::Ascii,
+        Self::Braille,
+        Self::Blocks,
+        Self::Mono,
+        Self::Off,
+    ];
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
 /// Decoded stream properties reported by the audio engine when a track starts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamInfo {

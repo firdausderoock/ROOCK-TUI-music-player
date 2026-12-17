@@ -3,6 +3,7 @@
 //! Layouts: full (≥ 80x20), compact (smaller), fullscreen visualizer (`app.fullscreen`),
 //! and a "terminal too small" notice below 20x5. Overlays: file browser, then help on top.
 
+pub mod artwork;
 pub mod file_browser;
 pub mod help;
 pub mod theme;
