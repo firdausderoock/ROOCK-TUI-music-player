@@ -12,16 +12,19 @@ use crate::cli::Cli;
 use crate::config::{self, Config};
 use crate::dsp::{self, DspConfig, DspHandle};
 use crate::input::{Action, keybindings};
+use crate::library::database::{Library, Session};
 use crate::library::{metadata, scanner};
 use crate::types::{
     AudioCommand, AudioEvent, PlayState, StreamInfo, TrackInfo, VisMode, VisualizerSnapshot,
 };
 use crate::ui::file_browser::{BrowserOutcome, FileBrowser};
+use crate::ui::library::LibOutcome;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
     Queue,
+    Library,
     Visualizer,
 }
 
@@ -51,6 +54,10 @@ pub struct App {
     pub should_quit: bool,
     /// Decoded, pre-downscaled cover of the current track (None = placeholder).
     pub artwork: Option<std::sync::Arc<crate::ui::artwork::Artwork>>,
+    /// Library panel state (shown when focus == Panel::Library).
+    pub library: crate::ui::library::LibraryBrowser,
+    /// Whether the current track is a favorite.
+    pub now_playing_favorite: bool,
 }
 
 impl App {
@@ -137,6 +144,7 @@ pub struct Runtime {
     load_errors: usize,
     art_tx: mpsc::Sender<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
     art_rx: Receiver<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
+    db: Library,
 }
 
 impl Runtime {
@@ -162,6 +170,10 @@ impl Runtime {
             start_paused: false,
         });
         self.load_artwork(track.path.clone());
+        if let Err(e) = self.db.record_play(&track.path) {
+            tracing::warn!("history: {e:#}");
+        }
+        self.app.now_playing_favorite = self.db.is_favorite(&track.path).unwrap_or(false);
         self.app.now_playing = Some(track);
     }
 
@@ -296,14 +308,49 @@ impl Runtime {
                 app.queue_cursor = to;
             }
             Action::MoveUp | Action::MoveDown => {}
-            // ponytail: favorites/search land with the SQLite library (M3).
-            Action::ToggleFavorite | Action::Search => {
-                app.status = Some("Library search and favorites arrive in M3".into())
+            Action::ToggleFavorite => {
+                // Favorite the playing track, else the one under the queue cursor.
+                let path = app
+                    .now_playing
+                    .as_ref()
+                    .or(app.queue.items.get(app.queue_cursor))
+                    .map(|t| t.path.clone());
+                if let Some(path) = path {
+                    match self.db.toggle_favorite(&path) {
+                        Ok(fav) => {
+                            if app.now_playing.as_ref().map(|t| &t.path) == Some(&path) {
+                                app.now_playing_favorite = fav;
+                            }
+                            app.status = Some(
+                                if fav {
+                                    "♥ Added to favorites"
+                                } else {
+                                    "Removed from favorites"
+                                }
+                                .into(),
+                            );
+                            app.library.refresh(&self.db);
+                        }
+                        Err(e) => app.status = Some(format!("Favorite failed: {e}")),
+                    }
+                }
             }
-            Action::FocusNext | Action::FocusPrev => {
+            Action::Search => {
+                app.focus = Panel::Library;
+                app.library.search = Some(String::new());
+            }
+            Action::FocusNext => {
+                app.focus = match app.focus {
+                    Panel::Queue => Panel::Library,
+                    Panel::Library => Panel::Visualizer,
+                    Panel::Visualizer => Panel::Queue,
+                }
+            }
+            Action::FocusPrev => {
                 app.focus = match app.focus {
                     Panel::Queue => Panel::Visualizer,
-                    Panel::Visualizer => Panel::Queue,
+                    Panel::Library => Panel::Queue,
+                    Panel::Visualizer => Panel::Library,
                 }
             }
             Action::ToggleHelp => app.show_help = !app.show_help,
@@ -370,6 +417,31 @@ impl Runtime {
                 self.app.show_help = false;
             }
             return;
+        }
+        if self.app.focus == Panel::Library {
+            let queue = self.app.queue.items.clone();
+            match self.app.library.handle_key(&key, &mut self.db, &queue) {
+                LibOutcome::Unhandled => {}
+                LibOutcome::None => return,
+                LibOutcome::Status(s) => {
+                    self.app.status = Some(s);
+                    return;
+                }
+                LibOutcome::Play { tracks, start } => {
+                    self.app.queue.replace(tracks);
+                    self.play_index(start);
+                    return;
+                }
+                LibOutcome::Enqueue(tracks) => {
+                    self.app.status = Some(format!("Queued {} track(s)", tracks.len()));
+                    self.app.queue.add(tracks);
+                    return;
+                }
+                LibOutcome::ImportPaths(paths) => {
+                    self.start_import(paths, false, ImportMode::Enqueue);
+                    return;
+                }
+            }
         }
         if let Some(a) = keybindings::map_key(&key) {
             self.handle_action(a);
@@ -450,6 +522,9 @@ impl Runtime {
         loop {
             match imp.rx.try_recv() {
                 Ok(ImportMsg::Tracks(tracks)) => {
+                    if let Err(e) = self.db.upsert_tracks(&tracks) {
+                        tracing::warn!("library upsert: {e:#}");
+                    }
                     if matches!(imp.mode, ImportMode::Replace(_)) && imp.first_batch {
                         self.app.queue.replace(tracks);
                         self.app.queue_cursor = 0;
@@ -485,6 +560,7 @@ impl Runtime {
         if done {
             self.import = None;
             self.app.scanning = None;
+            self.app.library.refresh(&self.db);
         }
         if play_first {
             self.play_index(0);
@@ -494,6 +570,20 @@ impl Runtime {
     fn shutdown(&mut self) {
         if let Err(e) = self.app.config.save() {
             tracing::warn!("config save failed: {e}");
+        }
+        let session = Session {
+            queue: self
+                .app
+                .queue
+                .items
+                .iter()
+                .map(|t| t.path.clone())
+                .collect(),
+            current: self.app.queue.current,
+            position_ms: self.app.position.as_millis() as u64,
+        };
+        if let Err(e) = self.db.save_session(&session) {
+            tracing::warn!("session save failed: {e:#}");
         }
         self.import = None;
         self.send(AudioCommand::Shutdown);
@@ -567,6 +657,15 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         app.status = Some("No audio output device found — playback disabled".into());
     }
     let (art_tx, art_rx) = mpsc::channel();
+    let db = Library::default_path()
+        .ok_or_else(|| anyhow::anyhow!("no data directory"))
+        .and_then(|p| Library::open(&p))
+        .or_else(|e| {
+            tracing::error!("library database unavailable, using in-memory: {e:#}");
+            app.status = Some("Library database unavailable — changes won't be saved".into());
+            Library::open_in_memory()
+        })?;
+    app.library.refresh(&db);
     let mut rt = Runtime {
         app,
         audio,
@@ -575,6 +674,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         load_errors: 0,
         art_tx,
         art_rx,
+        db,
     };
     rt.send(AudioCommand::SetVolume(config.volume as f32 / 100.0));
     rt.send(AudioCommand::SetMuted(config.muted));
@@ -582,6 +682,25 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         // Folders given without --recursive list one level; --directory implies the user
         // pointed at a library root, so it follows --recursive too.
         rt.start_import(paths, cli.recursive, ImportMode::Replace(!cli.no_autoplay));
+    } else if let Some(s) = rt.db.load_session() {
+        // Restore the last queue without autoplay; moved/deleted files are dropped.
+        let tracks: Vec<TrackInfo> = s
+            .queue
+            .iter()
+            .filter(|p| p.exists())
+            .map(|p| metadata::read_track(p))
+            .collect();
+        if !tracks.is_empty() {
+            let cur = s.current.and_then(|c| s.queue.get(c)).cloned();
+            rt.app.queue.replace(tracks);
+            if let Some(i) = cur.and_then(|c| rt.app.queue.items.iter().position(|t| t.path == c)) {
+                rt.app.queue_cursor = i;
+            }
+            rt.app.status = Some(format!(
+                "Restored queue ({} tracks)",
+                rt.app.queue.items.len()
+            ));
+        }
     }
 
     let mut terminal = ratatui::try_init()?;

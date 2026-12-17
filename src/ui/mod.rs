@@ -7,6 +7,7 @@
 pub mod artwork;
 pub mod file_browser;
 pub mod help;
+pub mod library;
 pub mod theme;
 pub mod visualizers;
 pub mod widgets;
