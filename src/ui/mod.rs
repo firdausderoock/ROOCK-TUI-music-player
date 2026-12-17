@@ -2,6 +2,7 @@
 //!
 //! Layouts: full (≥ 80x20), compact (smaller), fullscreen visualizer (`app.fullscreen`),
 //! and a "terminal too small" notice below 20x5. Overlays: file browser, then help on top.
+//! Cover art shows only in the full layout's Now Playing panel; compact has no room for it.
 
 pub mod artwork;
 pub mod file_browser;
@@ -17,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::app::{App, Panel};
-use crate::types::{PlayState, RepeatMode, TrackInfo};
+use crate::types::{ArtMode, PlayState, RepeatMode, TrackInfo};
 use theme::Theme;
 use widgets::{fit, fmt_dur, width};
 
@@ -207,7 +208,13 @@ fn draw_full(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     } else {
         queue_list(frame, qi, app, theme);
     }
-    let [np, vis] = Layout::vertical([Constraint::Length(7), Constraint::Fill(1)]).areas(right);
+    // Taller Now Playing panel gives the cover more rows when the body has room.
+    let np_h = if cover(app).is_some() && body.height >= 24 {
+        11
+    } else {
+        7
+    };
+    let [np, vis] = Layout::vertical([Constraint::Length(np_h), Constraint::Fill(1)]).areas(right);
     let nb = panel("NOW PLAYING", false, theme);
     let ni = nb.inner(np);
     frame.render_widget(nb, np);
@@ -481,12 +488,38 @@ fn tech_line(app: &App, t: Option<&TrackInfo>) -> String {
     parts.join(" · ")
 }
 
+/// Cover to draw, unless art is disabled in config.
+fn cover(app: &App) -> Option<&artwork::Artwork> {
+    app.artwork
+        .as_deref()
+        .filter(|_| app.config.artwork != ArtMode::Off)
+}
+
 fn now_playing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     if area.is_empty() {
         return;
     }
     let art_w = width(VINYL[0]) as u16 + 2;
-    let text_area = if area.width >= 36 && area.height >= VINYL.len() as u16 {
+    let text_area = if let (Some(art), true) = (cover(app), area.width >= 30 && area.height >= 3) {
+        // Square-ish box from the panel height: cells are ~2x taller than wide.
+        let box_w = (area.height * 2).min(area.width / 2);
+        artwork::render(
+            frame,
+            Rect {
+                x: area.x + 1,
+                width: box_w,
+                ..area
+            },
+            art,
+            app.config.artwork,
+            theme,
+        );
+        Rect {
+            x: area.x + box_w + 3,
+            width: area.width - box_w - 3,
+            ..area
+        }
+    } else if area.width >= 36 && area.height >= VINYL.len() as u16 {
         let art = Rect {
             width: art_w,
             ..area
