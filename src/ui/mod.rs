@@ -3,6 +3,8 @@
 //! Layouts: full (≥ 80x20), compact (smaller), fullscreen visualizer (`app.fullscreen`),
 //! and a "terminal too small" notice below 20x5. Overlays: file browser, then help on top.
 //! Cover art shows only in the full layout's Now Playing panel; compact has no room for it.
+//! Library panel (`app.focus == Panel::Library`) replaces the queue in the left column (full
+//! layout, widened to 50%) or the whole body (compact). Tab back to the queue to see it.
 
 pub mod artwork;
 pub mod file_browser;
@@ -43,13 +45,15 @@ const VINYL: [&str; 5] = [
     " ██▄   ▄██ ",
     "  ▀▀███▀▀  ",
 ];
-const HINTS: [(&str, &str); 6] = [
+// Last entries drop first on narrow terminals.
+const HINTS: [(&str, &str); 7] = [
     ("O", "Open"),
     ("SPACE", "Play"),
-    ("V", "Visualizer"),
+    ("TAB", "Library"),
     ("/", "Search"),
     ("?", "Help"),
     ("Q", "Quit"),
+    ("V", "Visualizer"),
 ];
 
 /// Theme for the app's configured name, downgraded to the terminal's color depth.
@@ -191,23 +195,35 @@ fn draw_full(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     ])
     .areas(area);
     header(frame, head, app, theme);
+    let lib = app.focus == Panel::Library;
     let [left, right] = Layout::horizontal([
         // Empty queue: widen the panel so the big welcome logo fits at 80 columns.
-        Constraint::Percentage(if app.queue.items.is_empty() { 56 } else { 40 }),
+        // Library focused: wider so its title/artist/album columns fit.
+        Constraint::Percentage(if lib {
+            50
+        } else if app.queue.items.is_empty() {
+            56
+        } else {
+            40
+        }),
         Constraint::Fill(1),
     ])
     .areas(body);
-    let qblock = panel(
-        &format!("QUEUE · {}", app.queue.items.len()),
-        app.focus == Panel::Queue,
-        theme,
-    );
-    let qi = qblock.inner(left);
-    frame.render_widget(qblock, left);
-    if app.queue.items.is_empty() {
-        welcome(frame, qi, theme);
+    if lib {
+        library::render(frame, left, &app.library, theme, true);
     } else {
-        queue_list(frame, qi, app, theme);
+        let qblock = panel(
+            &format!("QUEUE · {}", app.queue.items.len()),
+            app.focus == Panel::Queue,
+            theme,
+        );
+        let qi = qblock.inner(left);
+        frame.render_widget(qblock, left);
+        if app.queue.items.is_empty() {
+            welcome(frame, qi, theme);
+        } else {
+            queue_list(frame, qi, app, theme);
+        }
     }
     // Taller Now Playing panel gives the cover more rows when the body has room.
     let np_h = if cover(app).is_some() && body.height >= 24 {
@@ -264,9 +280,10 @@ fn draw_compact(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             st,
         );
     }
+    let heart = if app.now_playing_favorite { "♥ " } else { "" };
     let now = match track(app) {
         Some(t) => format!(
-            "{} {}{}",
+            "{} {heart}{}{}",
             state_icon(app),
             t.title,
             t.artist
@@ -284,7 +301,9 @@ fn draw_compact(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         np,
     );
     if !body.is_empty() {
-        if app.queue.items.is_empty() {
+        if app.focus == Panel::Library {
+            library::render(frame, body, &app.library, theme, true);
+        } else if app.queue.items.is_empty() {
             welcome(frame, body, theme);
         } else if body.height >= 8 && body.width >= 40 {
             let [q, v] =
@@ -562,7 +581,14 @@ fn now_playing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 .unwrap_or_default();
             vec![
                 Line::styled(
-                    fit(&t.title, w),
+                    fit(
+                        &if app.now_playing_favorite {
+                            format!("♥ {}", t.title)
+                        } else {
+                            t.title.clone()
+                        },
+                        w,
+                    ),
                     theme.fg(theme.fg).add_modifier(Modifier::BOLD),
                 ),
                 Line::styled(
