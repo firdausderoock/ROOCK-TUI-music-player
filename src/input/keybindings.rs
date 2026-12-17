@@ -48,6 +48,7 @@ pub fn map_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('v' | 'V') => CycleVisualizer,
         KeyCode::Char('f' | 'F') => ToggleFullscreen,
         KeyCode::Char('t' | 'T') => CycleTheme,
+        KeyCode::Char('c' | 'C') => CycleArtwork,
         KeyCode::Char('s' | 'S') => ToggleShuffle,
         KeyCode::Char('r' | 'R') => CycleRepeat,
         KeyCode::Char('d' | 'D') | KeyCode::Delete => RemoveFromQueue,

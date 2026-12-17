@@ -34,6 +34,7 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("v", "Cycle visualizer"),
     ("f", "Fullscreen visualizer"),
     ("t", "Cycle theme"),
+    ("c", "Cycle artwork style"),
     ("Tab  Shift+Tab", "Switch panel"),
     ("?", "Toggle help"),
     ("Esc", "Close / back"),
