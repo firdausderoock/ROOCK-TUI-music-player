@@ -1,12 +1,22 @@
 //! App state, event loop, integration (lead-owned). The `App` fields are the UI contract.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::audio::queue::Queue;
+use crate::audio::{AudioHandle, buffer};
 use crate::cli::Cli;
-use crate::config::Config;
-use crate::types::{PlayState, StreamInfo, TrackInfo, VisMode, VisualizerSnapshot};
-use crate::ui::file_browser::FileBrowser;
+use crate::config::{self, Config};
+use crate::dsp::{self, DspConfig, DspHandle};
+use crate::input::{Action, keybindings};
+use crate::library::{metadata, scanner};
+use crate::types::{
+    AudioCommand, AudioEvent, PlayState, StreamInfo, TrackInfo, VisMode, VisualizerSnapshot,
+};
+use crate::ui::file_browser::{BrowserOutcome, FileBrowser};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Panel {
@@ -49,9 +59,537 @@ impl App {
             ..Default::default()
         }
     }
+
+    /// Duration of the current track from the decoder, else from tags.
+    pub fn duration(&self) -> Option<Duration> {
+        self.stream
+            .as_ref()
+            .and_then(|s| s.duration)
+            .or_else(|| self.now_playing.as_ref().and_then(|t| t.duration))
+    }
+}
+
+/// Messages from the import worker (scan + tag reading, off the UI thread).
+enum ImportMsg {
+    Tracks(Vec<TrackInfo>),
+    Progress(usize, usize),
+    Warning(String),
+    Done { found: usize, cancelled: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportMode {
+    Enqueue,
+    /// Replace queue; autoplay first track when true.
+    Replace(bool),
+}
+
+/// Dropping an `Import` drops `rx`; the worker's next send fails, it drops the
+/// `ScanHandle`, and the scanner stops (cancellation).
+struct Import {
+    rx: Receiver<ImportMsg>,
+    mode: ImportMode,
+    first_batch: bool,
+}
+
+fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
+    let handle = scanner::scan(paths, recursive);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for ev in handle.events.iter() {
+            let msg = match ev {
+                scanner::ScanEvent::Batch(paths) => {
+                    ImportMsg::Tracks(paths.iter().map(|p| metadata::read_track(p)).collect())
+                }
+                scanner::ScanEvent::Progress { visited, found } => {
+                    ImportMsg::Progress(visited, found)
+                }
+                scanner::ScanEvent::Warning(w) => ImportMsg::Warning(w),
+                scanner::ScanEvent::Done { found, cancelled } => {
+                    ImportMsg::Done { found, cancelled }
+                }
+            };
+            if tx.send(msg).is_err() {
+                handle.cancel();
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// Restores the terminal on every exit path (normal, `?` error, panic unwind).
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        ratatui::restore();
+    }
+}
+
+pub struct Runtime {
+    pub app: App,
+    audio: Option<AudioHandle>,
+    dsp: DspHandle,
+    import: Option<Import>,
+    /// Consecutive failed loads, to stop skipping when every file fails.
+    load_errors: usize,
+}
+
+impl Runtime {
+    fn send(&self, cmd: AudioCommand) {
+        if let Some(a) = &self.audio {
+            a.send(cmd);
+        }
+    }
+
+    fn play_index(&mut self, index: usize) {
+        let Some(i) = self.app.queue.jump(index) else {
+            return;
+        };
+        let track = self.app.queue.items[i].clone();
+        self.app.queue_cursor = i;
+        self.app.stream = None;
+        self.app.position = Duration::ZERO;
+        if self.audio.is_none() {
+            self.app.status = Some("No audio output device: cannot play".into());
+        }
+        self.send(AudioCommand::Load {
+            path: track.path.clone(),
+            start_paused: false,
+        });
+        self.app.now_playing = Some(track);
+    }
+
+    fn stop(&mut self) {
+        self.send(AudioCommand::Stop);
+        self.app.play_state = PlayState::Stopped;
+        self.app.position = Duration::ZERO;
+    }
+
+    fn start_import(&mut self, paths: Vec<PathBuf>, recursive: bool, mode: ImportMode) {
+        self.app.scanning = Some((0, 0));
+        self.import = Some(Import {
+            rx: spawn_import(paths, recursive),
+            mode,
+            first_batch: true,
+        });
+    }
+
+    fn handle_action(&mut self, action: Action) {
+        let app = &mut self.app;
+        let len = app.queue.items.len();
+        match action {
+            Action::Quit => app.should_quit = true,
+            Action::TogglePlay => match app.play_state {
+                PlayState::Stopped if len > 0 => {
+                    let i = app.queue.current.unwrap_or(app.queue_cursor);
+                    self.play_index(i.min(len - 1));
+                }
+                PlayState::Stopped => {}
+                _ => self.send(AudioCommand::TogglePause),
+            },
+            Action::Stop => self.stop(),
+            Action::Next => match self.app.queue.next(false) {
+                Some(i) => self.play_index(i),
+                None => self.stop(),
+            },
+            Action::Prev => {
+                // Restart the current track when more than 3 s in.
+                if self.app.position > Duration::from_secs(3) {
+                    self.send(AudioCommand::Seek(Duration::ZERO));
+                } else if let Some(i) = self.app.queue.prev() {
+                    self.play_index(i);
+                }
+            }
+            Action::SeekBy(s) => self.send(AudioCommand::SeekBy(s as f64)),
+            Action::VolumeBy(d) => {
+                let v = (app.config.volume as i16 + d as i16).clamp(0, 100) as u8;
+                app.config.volume = v;
+                app.config.muted = false;
+                self.send(AudioCommand::SetMuted(false));
+                self.send(AudioCommand::SetVolume(v as f32 / 100.0));
+            }
+            Action::ToggleMute => {
+                app.config.muted = !app.config.muted;
+                let m = app.config.muted;
+                self.send(AudioCommand::SetMuted(m));
+            }
+            Action::CycleVisualizer => {
+                app.vis_mode = app.vis_mode.next();
+                app.config.visualizer = app.vis_mode;
+            }
+            Action::ToggleFullscreen => app.fullscreen = !app.fullscreen,
+            Action::CycleTheme => {
+                let i = config::THEMES
+                    .iter()
+                    .position(|t| *t == app.config.theme)
+                    .unwrap_or(0);
+                app.config.theme = config::THEMES[(i + 1) % config::THEMES.len()].into();
+                app.status = Some(format!("Theme: {}", app.config.theme));
+            }
+            Action::ToggleShuffle => {
+                app.queue.toggle_shuffle();
+                app.config.shuffle = app.queue.shuffle;
+            }
+            Action::CycleRepeat => {
+                app.queue.cycle_repeat();
+                app.config.repeat = app.queue.repeat;
+            }
+            Action::OpenBrowser => {
+                let start = app
+                    .config
+                    .last_dir
+                    .clone()
+                    .filter(|d| d.is_dir())
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                app.browser = Some(FileBrowser::new(start, app.config.show_hidden));
+            }
+            Action::Confirm if len > 0 => {
+                let i = app.queue_cursor.min(len - 1);
+                self.play_index(i);
+            }
+            Action::Confirm => {}
+            Action::Back => {
+                if app.show_help {
+                    app.show_help = false;
+                } else if app.fullscreen {
+                    app.fullscreen = false;
+                } else if self.import.take().is_some() {
+                    self.app.scanning = None;
+                    self.app.status = Some("Scan cancelled".into());
+                }
+            }
+            Action::Up => app.queue_cursor = app.queue_cursor.saturating_sub(1),
+            Action::Down => app.queue_cursor = (app.queue_cursor + 1).min(len.saturating_sub(1)),
+            Action::PageUp => app.queue_cursor = app.queue_cursor.saturating_sub(10),
+            Action::PageDown => {
+                app.queue_cursor = (app.queue_cursor + 10).min(len.saturating_sub(1))
+            }
+            Action::Top => app.queue_cursor = 0,
+            Action::Bottom => app.queue_cursor = len.saturating_sub(1),
+            Action::RemoveFromQueue if len > 0 => {
+                let i = app.queue_cursor.min(len - 1);
+                let was_current = app.queue.current == Some(i);
+                app.queue.remove(i);
+                app.queue_cursor = i.min(app.queue.items.len().saturating_sub(1));
+                if was_current {
+                    self.stop();
+                    self.app.now_playing = None;
+                    self.app.stream = None;
+                }
+            }
+            Action::RemoveFromQueue => {}
+            Action::MoveUp | Action::MoveDown if len > 1 => {
+                let from = app.queue_cursor.min(len - 1);
+                let to = if action == Action::MoveUp {
+                    from.saturating_sub(1)
+                } else {
+                    (from + 1).min(len - 1)
+                };
+                app.queue.move_item(from, to);
+                app.queue_cursor = to;
+            }
+            Action::MoveUp | Action::MoveDown => {}
+            // ponytail: favorites/search land with the SQLite library (M3).
+            Action::ToggleFavorite | Action::Search => {
+                app.status = Some("Library search and favorites arrive in M3".into())
+            }
+            Action::FocusNext | Action::FocusPrev => {
+                app.focus = match app.focus {
+                    Panel::Queue => Panel::Visualizer,
+                    Panel::Visualizer => Panel::Queue,
+                }
+            }
+            Action::ToggleHelp => app.show_help = !app.show_help,
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.app.should_quit = true;
+            return;
+        }
+        if let Some(browser) = self.app.browser.as_mut() {
+            let outcome = browser.handle_key(&key);
+            let cwd = browser.cwd.clone();
+            self.app.config.show_hidden = browser.show_hidden;
+            match outcome {
+                BrowserOutcome::None => {}
+                BrowserOutcome::Close => {
+                    self.app.config.last_dir = Some(cwd);
+                    self.app.browser = None;
+                }
+                BrowserOutcome::Enqueue(paths) => {
+                    self.app.config.last_dir = Some(cwd);
+                    self.app.status = Some(format!("Queueing {} item(s)…", paths.len()));
+                    self.start_import(paths, true, ImportMode::Enqueue);
+                }
+                BrowserOutcome::Replace(paths) => {
+                    self.app.config.last_dir = Some(cwd);
+                    self.app.browser = None;
+                    self.start_import(paths, true, ImportMode::Replace(true));
+                }
+            }
+            return;
+        }
+        if self.app.show_help {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
+                self.app.show_help = false;
+            }
+            return;
+        }
+        if let Some(a) = keybindings::map_key(&key) {
+            self.handle_action(a);
+        }
+    }
+
+    fn poll_audio(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        let current_gen = audio
+            .status
+            .generation
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut events = Vec::new();
+        loop {
+            match audio.events.try_recv() {
+                Ok(e) => events.push(e),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.app.audio_ok = false;
+                    self.app.status = Some("Audio engine stopped".into());
+                    break;
+                }
+            }
+        }
+        if self.app.play_state != PlayState::Stopped {
+            self.app.position = audio.status.position();
+        }
+        for ev in events {
+            match ev {
+                AudioEvent::Started {
+                    generation, stream, ..
+                } if generation == current_gen => {
+                    self.load_errors = 0;
+                    self.app.stream = Some(stream);
+                }
+                AudioEvent::Finished { generation } if generation == current_gen => {
+                    match self.app.queue.next(true) {
+                        Some(i) => self.play_index(i),
+                        None => {
+                            self.app.play_state = PlayState::Stopped;
+                            self.app.position = Duration::ZERO;
+                        }
+                    }
+                }
+                AudioEvent::State(s) => self.app.play_state = s,
+                AudioEvent::Error { path, message } => {
+                    tracing::warn!(?path, %message, "audio error");
+                    let name = path
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.app.status = Some(format!("Cannot play {name}: {message}"));
+                    // Skip unplayable files; stop once every queue item failed.
+                    if path.is_some() {
+                        self.load_errors += 1;
+                        if self.load_errors < self.app.queue.items.len() {
+                            if let Some(i) = self.app.queue.next(false) {
+                                self.play_index(i);
+                            }
+                        } else {
+                            self.load_errors = 0;
+                            self.app.play_state = PlayState::Stopped;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn poll_import(&mut self) {
+        let Some(imp) = self.import.as_mut() else {
+            return;
+        };
+        let mut done = false;
+        let mut play_first = false;
+        loop {
+            match imp.rx.try_recv() {
+                Ok(ImportMsg::Tracks(tracks)) => {
+                    if matches!(imp.mode, ImportMode::Replace(_)) && imp.first_batch {
+                        self.app.queue.replace(tracks);
+                        self.app.queue_cursor = 0;
+                        play_first = imp.mode == ImportMode::Replace(true);
+                    } else {
+                        self.app.queue.add(tracks);
+                    }
+                    imp.first_batch = false;
+                }
+                Ok(ImportMsg::Progress(v, f)) => self.app.scanning = Some((v, f)),
+                Ok(ImportMsg::Warning(w)) => {
+                    tracing::warn!("scan: {w}");
+                    self.app.status = Some(w);
+                }
+                Ok(ImportMsg::Done { found, cancelled }) => {
+                    self.app.status = Some(if cancelled {
+                        format!("Scan cancelled ({found} tracks)")
+                    } else if found == 0 {
+                        "No playable audio files found".into()
+                    } else {
+                        format!("Added {found} track(s)")
+                    });
+                    done = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if done {
+            self.import = None;
+            self.app.scanning = None;
+        }
+        if play_first {
+            self.play_index(0);
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Err(e) = self.app.config.save() {
+            tracing::warn!("config save failed: {e}");
+        }
+        self.import = None;
+        self.send(AudioCommand::Shutdown);
+    }
+}
+
+fn init_logging() {
+    let Some(dirs) = config::dirs() else { return };
+    let dir = dirs.data_dir();
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if let Ok(file) = std::fs::File::create(dir.join("roock.log")) {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(file))
+            .with_ansi(false)
+            .try_init();
+    }
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
-    let _ = cli;
-    anyhow::bail!("not implemented")
+    init_logging();
+    let (mut config, warnings) = Config::load();
+    for w in &warnings {
+        tracing::warn!("config: {w}");
+    }
+    if let Some(t) = &cli.theme {
+        let t = t.to_lowercase();
+        anyhow::ensure!(
+            config::THEMES.contains(&t.as_str()),
+            "unknown theme '{t}'. Available: {}",
+            config::THEMES.join(", ")
+        );
+        config.theme = t;
+    }
+    if let Some(v) = cli.visualizer {
+        config.visualizer = v;
+    }
+    let mut paths = cli.paths.clone();
+    paths.extend(cli.directory.clone());
+    for p in &paths {
+        anyhow::ensure!(p.exists(), "no such file or directory: {}", p.display());
+    }
+
+    let (tap_w, tap_r) = buffer::pcm_tap(1 << 16);
+    let audio = match crate::audio::start(tap_w) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            tracing::error!("audio unavailable: {e:#}");
+            None
+        }
+    };
+    let dsp = dsp::spawn(
+        tap_r,
+        DspConfig {
+            fft_size: config.fft_size,
+            bands: config.bands,
+            fps: config.fps,
+            sensitivity: config.sensitivity,
+            ..DspConfig::default()
+        },
+    );
+
+    let mut app = App::new(config.clone());
+    app.audio_ok = audio.is_some();
+    app.queue.repeat = config.repeat;
+    if config.shuffle {
+        app.queue.toggle_shuffle();
+    }
+    if !app.audio_ok {
+        app.status = Some("No audio output device found — playback disabled".into());
+    }
+    let mut rt = Runtime {
+        app,
+        audio,
+        dsp,
+        import: None,
+        load_errors: 0,
+    };
+    rt.send(AudioCommand::SetVolume(config.volume as f32 / 100.0));
+    rt.send(AudioCommand::SetMuted(config.muted));
+    if !paths.is_empty() {
+        // Folders given without --recursive list one level; --directory implies the user
+        // pointed at a library root, so it follows --recursive too.
+        rt.start_import(paths, cli.recursive, ImportMode::Replace(!cli.no_autoplay));
+    }
+
+    let mut terminal = ratatui::try_init()?;
+    let _guard = TerminalGuard;
+    let result = event_loop(&mut terminal, &mut rt);
+    rt.shutdown();
+    result
+}
+
+fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyhow::Result<()> {
+    let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let mut dirty = true;
+    while !rt.app.should_quit {
+        let fps = rt.app.config.fps.clamp(15, 60);
+        // Idle (nothing playing, visualizer settled): redraw at 4 FPS.
+        let idle = rt.app.play_state != PlayState::Playing && !rt.app.vis.active;
+        let frame = Duration::from_secs_f64(1.0 / if idle { 4.0 } else { fps as f64 });
+        let timeout = frame.saturating_sub(last_draw.elapsed());
+        if event::poll(timeout)? {
+            loop {
+                match event::read()? {
+                    Event::Key(k) => rt.handle_key(k),
+                    Event::Resize(..) => {}
+                    _ => {}
+                }
+                dirty = true;
+                // Drain queued input before drawing so held keys don't lag.
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        rt.poll_audio();
+        rt.poll_import();
+        if dirty || last_draw.elapsed() >= frame {
+            rt.app.vis = rt.dsp.snapshot();
+            terminal.draw(|f| crate::ui::draw(f, &rt.app))?;
+            last_draw = Instant::now();
+            dirty = false;
+        }
+    }
+    Ok(())
 }
