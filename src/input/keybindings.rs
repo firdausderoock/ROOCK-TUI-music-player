@@ -67,6 +67,140 @@ pub fn map_key(key: &KeyEvent) -> Option<Action> {
     })
 }
 
+/// Action names accepted in the `[keys]` config table.
+pub const ACTION_NAMES: &[(&str, Action)] = &[
+    ("quit", Action::Quit),
+    ("play_pause", Action::TogglePlay),
+    ("stop", Action::Stop),
+    ("next", Action::Next),
+    ("previous", Action::Prev),
+    ("seek_back", Action::SeekBy(-5)),
+    ("seek_forward", Action::SeekBy(5)),
+    ("seek_back_long", Action::SeekBy(-30)),
+    ("seek_forward_long", Action::SeekBy(30)),
+    ("volume_up", Action::VolumeBy(5)),
+    ("volume_down", Action::VolumeBy(-5)),
+    ("mute", Action::ToggleMute),
+    ("visualizer", Action::CycleVisualizer),
+    ("fullscreen", Action::ToggleFullscreen),
+    ("theme", Action::CycleTheme),
+    ("artwork", Action::CycleArtwork),
+    ("shuffle", Action::ToggleShuffle),
+    ("repeat", Action::CycleRepeat),
+    ("open", Action::OpenBrowser),
+    ("remove", Action::RemoveFromQueue),
+    ("move_up", Action::MoveUp),
+    ("move_down", Action::MoveDown),
+    ("favorite", Action::ToggleFavorite),
+    ("search", Action::Search),
+    ("help", Action::ToggleHelp),
+];
+
+/// Parse `"n"`, `"ctrl+right"`, `"space"`, `"f5"`, `"shift+tab"`… into a key + modifiers.
+/// Shift is folded into the character for letters (`"N"` = Shift+n).
+pub fn parse_key(spec: &str) -> Option<(KeyCode, KeyModifiers)> {
+    let mut mods = KeyModifiers::NONE;
+    let mut parts: Vec<&str> = spec.split('+').collect();
+    // A bare "+" key splits into ["", ""].
+    let last = if spec.ends_with("++") || spec == "+" {
+        parts.truncate(parts.len().saturating_sub(2));
+        "+"
+    } else {
+        parts.pop()?
+    };
+    for m in parts {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= KeyModifiers::CONTROL,
+            "alt" | "option" => mods |= KeyModifiers::ALT,
+            "shift" => mods |= KeyModifiers::SHIFT,
+            _ => return None,
+        }
+    }
+    let lower = last.to_ascii_lowercase();
+    let code = match lower.as_str() {
+        "space" => KeyCode::Char(' '),
+        "enter" | "return" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "tab" if mods.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
+        "tab" => KeyCode::Tab,
+        "backtab" => KeyCode::BackTab,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "delete" | "del" => KeyCode::Delete,
+        "backspace" => KeyCode::Backspace,
+        f if f.len() > 1 && f.starts_with('f') => KeyCode::F(f[1..].parse().ok()?),
+        _ => {
+            let mut chars = last.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if mods.contains(KeyModifiers::SHIFT) && c.is_alphabetic() {
+                mods.remove(KeyModifiers::SHIFT);
+                KeyCode::Char(c.to_uppercase().next().unwrap_or(c))
+            } else {
+                KeyCode::Char(c)
+            }
+        }
+    };
+    if matches!(code, KeyCode::Char(_) | KeyCode::BackTab) {
+        mods.remove(KeyModifiers::SHIFT);
+    }
+    Some((code, mods))
+}
+
+/// Default map plus user bindings from the `[keys]` config table (user bindings win).
+/// ponytail: bindings are additive; unbinding a default needs an explicit "none" action later.
+#[derive(Clone, Debug, Default)]
+pub struct Keymap {
+    custom: Vec<(KeyCode, KeyModifiers, Action)>,
+}
+
+impl Keymap {
+    /// Build from `action name -> [key specs]`; unknown names/keys become warnings.
+    pub fn from_config(
+        keys: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> (Self, Vec<String>) {
+        let mut map = Keymap::default();
+        let mut warnings = Vec::new();
+        for (name, specs) in keys {
+            let Some(&(_, action)) = ACTION_NAMES.iter().find(|(n, _)| n == name) else {
+                warnings.push(format!("keys.{name}: unknown action"));
+                continue;
+            };
+            for spec in specs {
+                match parse_key(spec) {
+                    Some((code, mods)) => map.custom.push((code, mods, action)),
+                    None => warnings.push(format!("keys.{name}: cannot parse key '{spec}'")),
+                }
+            }
+        }
+        (map, warnings)
+    }
+
+    pub fn map(&self, key: &KeyEvent) -> Option<Action> {
+        if key.kind == KeyEventKind::Release {
+            return None;
+        }
+        // Terminals report Shift with uppercase letters / BackTab; compare without it there.
+        let mut mods = key.modifiers;
+        if matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab) {
+            mods.remove(KeyModifiers::SHIFT);
+        }
+        self.custom
+            .iter()
+            .find(|(c, m, _)| *c == key.code && *m == mods)
+            .map(|(_, _, a)| *a)
+            .or_else(|| map_key(key))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +240,52 @@ mod tests {
         rel.kind = KeyEventKind::Release;
         rel.state = KeyEventState::NONE;
         assert_eq!(map_key(&rel), None);
+    }
+
+    #[test]
+    fn custom_keymap() {
+        use std::collections::BTreeMap;
+        let n = KeyModifiers::NONE;
+        assert_eq!(
+            parse_key("ctrl+right"),
+            Some((KeyCode::Right, KeyModifiers::CONTROL))
+        );
+        assert_eq!(parse_key("shift+n"), Some((KeyCode::Char('N'), n)));
+        assert_eq!(parse_key("space"), Some((KeyCode::Char(' '), n)));
+        assert_eq!(parse_key("+"), Some((KeyCode::Char('+'), n)));
+        assert_eq!(
+            parse_key("ctrl++"),
+            Some((KeyCode::Char('+'), KeyModifiers::CONTROL))
+        );
+        assert_eq!(parse_key("f5"), Some((KeyCode::F(5), n)));
+        assert_eq!(parse_key("hyper+x"), None);
+        assert_eq!(parse_key("xy"), None);
+
+        let mut keys = BTreeMap::new();
+        keys.insert(
+            "next".to_string(),
+            vec!["ctrl+right".to_string(), "]".to_string()],
+        );
+        keys.insert("bogus".to_string(), vec!["z".to_string()]);
+        keys.insert("quit".to_string(), vec!["nope+q".to_string()]);
+        let (map, warnings) = Keymap::from_config(&keys);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let ev = |c, m| KeyEvent::new(c, m);
+        assert_eq!(
+            map.map(&ev(KeyCode::Right, KeyModifiers::CONTROL)),
+            Some(Action::Next)
+        );
+        assert_eq!(map.map(&ev(KeyCode::Char(']'), n)), Some(Action::Next));
+        // Defaults still work.
+        assert_eq!(map.map(&ev(KeyCode::Char('n'), n)), Some(Action::Next));
+        assert_eq!(map.map(&ev(KeyCode::Right, n)), Some(Action::SeekBy(5)));
+        // Shifted letters reported with SHIFT still match.
+        let mut keys = BTreeMap::new();
+        keys.insert("favorite".to_string(), vec!["shift+y".to_string()]);
+        let (map, _) = Keymap::from_config(&keys);
+        assert_eq!(
+            map.map(&ev(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
+            Some(Action::ToggleFavorite)
+        );
     }
 }

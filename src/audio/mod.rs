@@ -47,8 +47,11 @@ impl AudioHandle {
     }
 }
 
-/// Start the engine on the default output device. Errors when no usable device exists;
-/// the app then runs without audio. `tap` receives a copy of all PCM sent to the device.
-pub fn start(tap: buffer::TapWriter) -> anyhow::Result<AudioHandle> {
-    player::start(tap)
+/// Start the engine on `device` (name substring) or the default output device. Errors when no
+/// usable device exists; the app then runs without audio. `tap` receives a copy of all PCM sent
+/// to the device.
+pub fn start(tap: buffer::TapWriter, device: Option<String>) -> anyhow::Result<AudioHandle> {
+    player::start(tap, device)
 }
+
+pub use output::list_devices;

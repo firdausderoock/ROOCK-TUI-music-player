@@ -31,4 +31,10 @@ pub struct Cli {
     /// Queue but do not start playback.
     #[arg(long)]
     pub no_autoplay: bool,
+    /// Output device for this run (name or part of it). Set `output_device` in config to persist.
+    #[arg(long)]
+    pub device: Option<String>,
+    /// Print available output devices and exit.
+    #[arg(long)]
+    pub list_devices: bool,
 }

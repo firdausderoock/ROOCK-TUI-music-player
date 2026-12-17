@@ -10,20 +10,32 @@ No browser, no GUI window, no ffmpeg/CAVA/Python/Node at runtime.
 
 ## Install / build
 
-Requires Rust stable (tested 1.100.1).
+**macOS first** (Apple Silicon and Intel, macOS 11+). Linux and Windows support is planned for a later release;
+the code is portable but not yet tested there.
+
+Download `roock-<version>-universal-apple-darwin.tar.gz` (runs natively on both Mac types), check it against
+its `.sha256`, unpack, then:
+
+```sh
+xattr -d com.apple.quarantine roock   # binary is ad-hoc signed, not notarized
+./roock
+```
+
+From source (Rust stable, tested 1.100.1; Xcode Command Line Tools):
 
 ```sh
 cargo build --release --locked
-./target/release/roock            # Windows: target\release\roock.exe
+./target/release/roock
+scripts/package.sh                # dist/: arm64, x86_64 and universal tarballs + sha256
 ```
 
 Platform prerequisites:
 
 | Platform | Build needs | Runtime |
 |---|---|---|
-| macOS (ARM64, x86_64) | Xcode Command Line Tools | CoreAudio (built in) |
-| Linux | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
-| Windows 10/11 | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
+| macOS (ARM64, x86_64) — supported | Xcode Command Line Tools | CoreAudio (built in) |
+| Linux — planned | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
+| Windows 10/11 — planned | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
 
 SQLite is compiled in (`rusqlite` `bundled`); no system library needed.
 
@@ -38,6 +50,8 @@ roock --recursive /path/to/music        # folder and subfolders
 roock --directory /path/to/music
 roock --theme cyberpunk --visualizer spectrum
 roock --no-autoplay ~/Music             # queue without starting playback
+roock --list-devices                    # audio outputs
+roock --device "AirPods" song.flac      # pick an output for this run (name or part of it)
 ```
 
 Themes: `cyberpunk matrix dracula sunset monochrome nord gruvbox catppuccin`.
@@ -102,6 +116,21 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
 
 - Config: `config.toml` in the platform config dir (macOS `~/Library/Application Support/dev.deroock.roock/`,
   Linux `~/.config/roock/`, Windows `%APPDATA%\deroock\roock\config\`). Invalid values fall back to defaults.
+  Persistent output device and extra key bindings (added on top of the defaults):
+
+  ```toml
+  output_device = "MacBook"          # substring of a name from `roock --list-devices`; missing → system default
+
+  [keys]                              # must stay at the end of the file
+  next = ["ctrl+right", "]"]
+  previous = ["ctrl+left", "["]
+  favorite = ["shift+y"]
+  ```
+
+  Actions: `quit play_pause stop next previous seek_back seek_forward seek_back_long seek_forward_long
+  volume_up volume_down mute visualizer fullscreen theme artwork shuffle repeat open remove move_up move_down
+  favorite search help`. Keys: a character, `space enter esc tab up down left right pageup pagedown home end
+  delete backspace f1…f12`, with optional `ctrl+ alt+ shift+`. Bad entries are logged and skipped.
 - Log: `roock.log` in the platform data dir (never printed into the TUI).
 - ROOCK never modifies or deletes your music files; the library stores paths only.
 
@@ -111,8 +140,11 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
 |---|---|---|---|
 | macOS ARM64 (`aarch64-apple-darwin`) | ✅ local | ✅ local (incl. real-device engine test) | ✅ pty-driven smoke, CoreAudio 48 kHz |
 | macOS x86_64 (`x86_64-apple-darwin`) | ✅ local cross-build | — | ✅ ran under Rosetta 2 (playback + visualizer) |
-| Linux x86_64 / ARM64 | CI workflow written, not yet run | not run | not tested |
-| Windows x86_64 / ARM64 | CI workflow written, not yet run | not run | not tested |
+| macOS universal (`lipo`, x86_64 + arm64) | ✅ `scripts/package.sh` | — | ✅ `--version` / `--list-devices` on both slices |
+| Linux x86_64 / ARM64 (planned) | CI workflow written, not yet run | not run | not tested |
+| Windows x86_64 / ARM64 (planned) | CI workflow written, not yet run | not run | not tested |
+
+Not yet run on a physical Intel Mac; Rosetta 2 is the evidence for x86_64.
 
 Cross-checking Linux/Windows from macOS stops at the bundled SQLite C build (no target C toolchain); native
 CI runners are the intended path. A headless CI run proves compilation and tests, not audible output.

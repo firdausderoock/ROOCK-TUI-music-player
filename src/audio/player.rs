@@ -25,7 +25,7 @@ const RING_FULL_WAIT: Duration = Duration::from_millis(10);
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(300);
 const REBUILD_RETRY: Duration = Duration::from_secs(1);
 
-pub fn start(tap: TapWriter) -> anyhow::Result<AudioHandle> {
+pub fn start(tap: TapWriter, device: Option<String>) -> anyhow::Result<AudioHandle> {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
     let status = Arc::new(SharedStatus::default());
@@ -33,7 +33,7 @@ pub fn start(tap: TapWriter) -> anyhow::Result<AudioHandle> {
     let st = status.clone();
     thread::Builder::new()
         .name("roock-audio-engine".into())
-        .spawn(move || engine_main(tap, cmd_rx, ev_tx, st, ready_tx))?;
+        .spawn(move || engine_main(tap, cmd_rx, ev_tx, st, ready_tx, device))?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(AudioHandle {
             commands: cmd_tx,
@@ -248,15 +248,17 @@ fn engine_main(
     events: Sender<AudioEvent>,
     status: Arc<SharedStatus>,
     ready: mpsc::SyncSender<Result<(), String>>,
+    device: Option<String>,
 ) {
     let shared = Arc::new(OutputShared::new());
     let (producer, consumer) = rtrb::RingBuffer::new(RING_SAMPLES);
     let tap_shared: Arc<TapShared> = tap.shared.clone();
     let cb_state = Arc::new(Mutex::new(CallbackState::new(consumer, tap)));
     let (err_tx, err_rx) = mpsc::channel::<cpal::Error>();
+    let device = device.as_deref();
 
     let mut output: Option<Output> =
-        match output::open(&shared, &cb_state, &tap_shared, err_tx.clone()) {
+        match output::open(&shared, &cb_state, &tap_shared, err_tx.clone(), device) {
             Ok(o) => Some(o),
             Err(e) => {
                 let _ = ready.send(Err(format!("audio output unavailable: {e:#}")));
@@ -326,7 +328,7 @@ fn engine_main(
             }
         }
         if output.is_none() && next_rebuild.is_some_and(|t| Instant::now() >= t) {
-            match output::open(&shared, &cb_state, &tap_shared, err_tx.clone()) {
+            match output::open(&shared, &cb_state, &tap_shared, err_tx.clone(), device) {
                 Ok(o) => {
                     tracing::info!("audio output rebuilt on {}", o.device_name);
                     output = Some(o);

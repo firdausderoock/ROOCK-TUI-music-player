@@ -34,6 +34,11 @@ pub struct Config {
     pub show_hidden: bool,
     pub last_dir: Option<PathBuf>,
     pub artwork: ArtMode,
+    /// Output device name (substring match, case-insensitive); None = system default.
+    pub output_device: Option<String>,
+    /// Extra key bindings: action name -> key specs, e.g. `next = ["ctrl+right"]`.
+    /// Kept last: TOML tables must follow plain values.
+    pub keys: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Config {
@@ -52,6 +57,8 @@ impl Default for Config {
             show_hidden: false,
             last_dir: None,
             artwork: ArtMode::HalfBlock,
+            output_device: None,
+            keys: Default::default(),
         }
     }
 }

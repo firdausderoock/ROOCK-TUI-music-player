@@ -79,21 +79,41 @@ pub struct Output {
     pub device_name: String,
 }
 
-/// Build and start a stream on the default output device with its default config.
+/// Names of all output devices on the default host (for `--list-devices`).
+pub fn list_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    host.output_devices()
+        .map(|it| it.map(|d| d.to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Output device whose name contains `preferred` (case-insensitive), else the default.
+fn pick_device(host: &cpal::Host, preferred: Option<&str>) -> anyhow::Result<cpal::Device> {
+    if let Some(want) = preferred.map(str::to_lowercase) {
+        let found = host
+            .output_devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| d.to_string().to_lowercase().contains(&want)));
+        match found {
+            Some(d) => return Ok(d),
+            None => tracing::warn!("output device '{want}' not found, using default"),
+        }
+    }
+    host.default_output_device()
+        .ok_or_else(|| anyhow!("no default output device"))
+}
+
+/// Build and start a stream on the preferred (or default) output device with its default config.
 pub fn open(
     shared: &Arc<OutputShared>,
     state: &Arc<Mutex<CallbackState>>,
     tap_shared: &Arc<super::buffer::TapShared>,
     errors: Sender<cpal::Error>,
+    preferred: Option<&str>,
 ) -> anyhow::Result<Output> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("no default output device"))?;
-    let device_name = device
-        .id()
-        .map(|id| id.to_string())
-        .unwrap_or_else(|_| "default".into());
+    let device = pick_device(&host, preferred)?;
+    let device_name = device.to_string();
     let supported = device
         .default_output_config()
         .context("query default output config")?;

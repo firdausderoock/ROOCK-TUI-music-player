@@ -16,9 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Release target: macOS. Linux/Windows are planned; they report but never fail the run.
           - { name: macOS ARM64, os: macos-latest, experimental: false }
-          - { name: Linux x86_64, os: ubuntu-latest, experimental: false }
-          - { name: Windows x86_64, os: windows-latest, experimental: false }
+          - { name: Linux x86_64, os: ubuntu-latest, experimental: true }
+          - { name: Windows x86_64, os: windows-latest, experimental: true }
           - { name: Linux ARM64, os: ubuntu-24.04-arm, experimental: true }
           - { name: Windows ARM64, os: windows-11-arm, experimental: true }
     steps:
@@ -43,16 +44,16 @@ jobs:
             target/release/roock.exe
           if-no-files-found: ignore
 
-  macos-x86_64:
-    name: macOS x86_64 (cross build only)
+  macos-release:
+    name: macOS release tarballs (arm64, x86_64, universal)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin
-      - run: cargo build --release --locked --target x86_64-apple-darwin
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: roock-macOS-X64
-          path: target/x86_64-apple-darwin/release/roock
+          name: roock-macOS
+          path: dist/

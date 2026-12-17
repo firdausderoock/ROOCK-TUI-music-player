@@ -145,6 +145,7 @@ pub struct Runtime {
     art_tx: mpsc::Sender<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
     art_rx: Receiver<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
     db: Library,
+    keymap: keybindings::Keymap,
 }
 
 impl Runtime {
@@ -443,7 +444,7 @@ impl Runtime {
                 }
             }
         }
-        if let Some(a) = keybindings::map_key(&key) {
+        if let Some(a) = self.keymap.map(&key) {
             self.handle_action(a);
         }
     }
@@ -605,11 +606,22 @@ fn init_logging() {
 }
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    if cli.list_devices {
+        for d in crate::audio::list_devices() {
+            println!("{d}");
+        }
+        return Ok(());
+    }
     init_logging();
     let (mut config, warnings) = Config::load();
     for w in &warnings {
         tracing::warn!("config: {w}");
     }
+    let (keymap, key_warnings) = keybindings::Keymap::from_config(&config.keys);
+    for w in &key_warnings {
+        tracing::warn!("config: {w}");
+    }
+    let device = cli.device.clone().or_else(|| config.output_device.clone());
     if let Some(t) = &cli.theme {
         let t = t.to_lowercase();
         anyhow::ensure!(
@@ -629,7 +641,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     let (tap_w, tap_r) = buffer::pcm_tap(1 << 16);
-    let audio = match crate::audio::start(tap_w) {
+    let audio = match crate::audio::start(tap_w, device) {
         Ok(a) => Some(a),
         Err(e) => {
             tracing::error!("audio unavailable: {e:#}");
@@ -675,6 +687,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         art_tx,
         art_rx,
         db,
+        keymap,
     };
     rt.send(AudioCommand::SetVolume(config.volume as f32 / 100.0));
     rt.send(AudioCommand::SetMuted(config.muted));

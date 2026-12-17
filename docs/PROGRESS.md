@@ -17,13 +17,15 @@ Status values: pending · in_progress · blocked · verified. Evidence = command
 | T11 | library | verified | da3f3df: SQLite (bundled) schema v1, search, favorites, history, playlists, M3U, session; 10k insert 55 ms / search 1 ms (release, measured) |
 | T12 | tui | verified | 1eda540: library panel (8 views), live search, playlists, M3U import/export UI; 11 ui_library tests |
 | T13 | lead | verified | DB wired in app.rs (upsert on import, history, favorites, session restore w/o autoplay); pty: library views → album → play, search, restore 12/10000-track sessions. Captures docs/captures/m3/ |
-| T14 | qa | in_progress | macOS ARM64 full gate + pty smoke; x86_64-apple-darwin cross-build run under Rosetta; perf measured (README); Linux/Windows cross-check blocked by bundled SQLite C toolchain → native CI pending push authorization |
-| T15 | lead | in_progress | scripts/package.sh → dist/ tarballs + sha256 for both macOS targets (local, not published) |
+| T14 | qa | verified (macOS) | macOS ARM64 full gate + pty smoke; x86_64 build run under Rosetta 2; universal binary (lipo) runs on both slices; perf measured (README). Linux/Windows deferred to a later release (owner decision 2026-12-18); CI jobs for them are non-blocking |
+| T15 | lead | verified (macOS) | scripts/package.sh → dist/ arm64, x86_64, universal tarballs + sha256 (local, not published; ad-hoc signed, not notarized). `--list-devices`, `--device`, `output_device` and `[keys]` config added (keymap unit test; device pick + fallback checked live) |
 | T16 | lead | pending | optional features; needs separate approved scope |
 
 ## Blockers / gaps
 - WavPack/WMA/DSD: no pure-Rust decoder in stack → unsupported (optional formats).
 - HE-AAC (SBR/PS) not decoded by symphonia AAC-LC decoder; untested.
 - Opus relies on symphonia-opus 0.1.3 (young crate); verified only by fixture tests.
-- Linux/Windows: compile/runtime not yet verified (CI workflow written, never run — no remote push authorized).
+- Linux/Windows: deferred to a later release (owner decision 2026-12-18). CI jobs exist but are non-blocking and have never run (no remote push authorized).
+- Intel Mac: verified under Rosetta 2 only, not on physical Intel hardware.
+- Distribution: binaries are ad-hoc signed, not notarized (needs an Apple Developer ID); users must clear quarantine.
 - License: pending owner decision (no LICENSE file).

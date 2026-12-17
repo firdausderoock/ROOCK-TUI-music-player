@@ -33,7 +33,7 @@ fn engine_transport_on_default_device() {
         return;
     }
     let (tap, mut tap_r) = pcm_tap(48_000);
-    let h = match roock::audio::start(tap) {
+    let h = match roock::audio::start(tap, None) {
         Ok(h) => h,
         Err(e) => {
             println!("skip: audio start failed: {e:#}");
