@@ -20,6 +20,9 @@ pub struct Theme {
     pub highlight_fg: Color,
     pub gradient: [Color; GRADIENT],
     pub warning: Color,
+    /// Depth the colors were adapted to (`by_name` gives TrueColor; `adapt` lowers it).
+    /// Renderers that compute colors at draw time (artwork) downgrade through this.
+    pub depth: ColorDepth,
 }
 
 /// What the terminal can display.
@@ -59,6 +62,7 @@ impl Theme {
                     rgb(190, 255, 190),
                 ],
                 warning: rgb(255, 220, 0),
+                depth: ColorDepth::TrueColor,
             },
             "dracula" => Theme {
                 name: "dracula",
@@ -79,6 +83,7 @@ impl Theme {
                     rgb(255, 85, 85),
                 ],
                 warning: rgb(241, 250, 140),
+                depth: ColorDepth::TrueColor,
             },
             "sunset" => Theme {
                 name: "sunset",
@@ -99,6 +104,7 @@ impl Theme {
                     rgb(255, 230, 120),
                 ],
                 warning: rgb(255, 230, 120),
+                depth: ColorDepth::TrueColor,
             },
             "monochrome" => Theme {
                 name: "monochrome",
@@ -119,6 +125,7 @@ impl Theme {
                     Color::White,
                 ],
                 warning: Color::White,
+                depth: ColorDepth::TrueColor,
             },
             "nord" => Theme {
                 name: "nord",
@@ -139,6 +146,7 @@ impl Theme {
                     rgb(235, 203, 139),
                 ],
                 warning: rgb(235, 203, 139),
+                depth: ColorDepth::TrueColor,
             },
             "gruvbox" => Theme {
                 name: "gruvbox",
@@ -159,6 +167,7 @@ impl Theme {
                     rgb(251, 73, 52),
                 ],
                 warning: rgb(250, 189, 47),
+                depth: ColorDepth::TrueColor,
             },
             "catppuccin" => Theme {
                 name: "catppuccin",
@@ -179,6 +188,7 @@ impl Theme {
                     rgb(243, 139, 168),
                 ],
                 warning: rgb(249, 226, 175),
+                depth: ColorDepth::TrueColor,
             },
             _ => Theme {
                 name: "cyberpunk",
@@ -199,6 +209,7 @@ impl Theme {
                     rgb(255, 220, 0),
                 ],
                 warning: rgb(255, 200, 0),
+                depth: ColorDepth::TrueColor,
             },
         }
     }
@@ -222,6 +233,7 @@ impl Theme {
         for c in &mut self.gradient {
             *c = d(*c);
         }
+        self.depth = self.depth.min(depth);
         self
     }
 
@@ -243,6 +255,11 @@ impl Theme {
                 .bg(self.highlight_bg)
                 .add_modifier(Modifier::BOLD)
         }
+    }
+
+    /// Downgrade a runtime color (e.g. cover pixels) to this theme's depth.
+    pub fn color(&self, c: Color) -> Color {
+        downgrade(c, self.depth)
     }
 
     /// Gradient stop for a 0..=1 position.

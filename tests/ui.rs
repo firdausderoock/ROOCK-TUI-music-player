@@ -436,6 +436,216 @@ fn keybindings() {
     rel.kind = crossterm::event::KeyEventKind::Release;
     assert_eq!(map_key(&rel), None);
 }
+
+// ---------- artwork ----------
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Color;
+use roock::types::ArtMode;
+use roock::ui::artwork::{self, Artwork};
+use roock::ui::theme::ColorDepth;
+use std::sync::Arc;
+
+const ART_MODES: [ArtMode; 6] = [
+    ArtMode::HalfBlock,
+    ArtMode::Ascii,
+    ArtMode::Braille,
+    ArtMode::Blocks,
+    ArtMode::Mono,
+    ArtMode::Off,
+];
+
+fn cover() -> Artwork {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/cover.png"
+    ))
+    .unwrap();
+    Artwork::from_bytes(&bytes).expect("fixture decodes")
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn art_buf(art: &Artwork, mode: ArtMode, w: u16, h: u16, theme: &Theme) -> Buffer {
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    artwork::render_buf(&mut buf, area, art, mode, theme);
+    buf
+}
+
+/// Bounding box (cols, rows) of cells the renderer touched (non-blank symbol or bg set).
+fn drawn_box(buf: &Buffer) -> (u16, u16) {
+    let a = buf.area;
+    let cells: Vec<(u16, u16)> = (0..a.height)
+        .flat_map(|y| (0..a.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| buf[(x, y)].symbol() != " " || buf[(x, y)].bg != Color::Reset)
+        .collect();
+    if cells.is_empty() {
+        return (0, 0);
+    }
+    let span = |f: fn(&(u16, u16)) -> u16| {
+        cells.iter().map(f).max().unwrap() - cells.iter().map(f).min().unwrap() + 1
+    };
+    (span(|c| c.0), span(|c| c.1))
+}
+
+#[test]
+fn artwork_decode() {
+    let a = cover();
+    assert_eq!((a.width, a.height), (64, 64));
+    assert_eq!(a.rgb.len(), 64 * 64 * 3);
+    assert_eq!(Artwork::from_bytes(b"definitely not an image"), None);
+    assert_eq!(Artwork::from_bytes(&[]), None);
+    let mut truncated = png(32, 32);
+    truncated.truncate(truncated.len() / 2);
+    assert_eq!(Artwork::from_bytes(&truncated), None);
+    let big = Artwork::from_bytes(&png(1000, 500)).unwrap();
+    assert_eq!((big.width, big.height), (160, 80));
+    assert_eq!(big.rgb.len(), 160 * 80 * 3);
+    // Oversized side is rejected before full decode (decompression-bomb guard).
+    assert_eq!(Artwork::from_bytes(&png(9000, 1)), None);
+}
+
+#[test]
+fn artwork_render_every_mode_and_size() {
+    let a = cover();
+    let broken = Artwork {
+        width: 10,
+        height: 10,
+        rgb: vec![],
+    };
+    for depth in [
+        ColorDepth::TrueColor,
+        ColorDepth::Ansi256,
+        ColorDepth::Ansi16,
+        ColorDepth::Mono,
+    ] {
+        let theme = Theme::by_name("nord").adapt(depth);
+        for mode in ART_MODES {
+            for (w, h) in [(0, 0), (1, 1), (10, 5), (40, 20), (120, 40)] {
+                let buf = art_buf(&a, mode, w, h, &theme);
+                art_buf(&broken, mode, w, h, &theme);
+                if mode == ArtMode::Off {
+                    assert_eq!(drawn_box(&buf), (0, 0));
+                }
+                // Depth respected: nothing richer than the terminal can show.
+                for c in buf.content() {
+                    for col in [c.fg, c.bg] {
+                        match depth {
+                            ColorDepth::Ansi256 => assert!(!matches!(col, Color::Rgb(..))),
+                            ColorDepth::Ansi16 | ColorDepth::Mono => {
+                                assert!(!matches!(col, Color::Rgb(..) | Color::Indexed(_)))
+                            }
+                            ColorDepth::TrueColor => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn artwork_halfblock_colors_and_aspect() {
+    let a = cover();
+    let theme = Theme::by_name("cyberpunk");
+    let buf = art_buf(&a, ArtMode::HalfBlock, 40, 20, &theme);
+    assert!(buf.content().iter().any(|c| c.symbol() == "▀"
+        && matches!(c.fg, Color::Rgb(..))
+        && matches!(c.bg, Color::Rgb(..))));
+    // Square image: cells are 1:2, so twice as many columns as rows.
+    assert_eq!(drawn_box(&buf), (40, 20));
+    // Wide area: limited by height, centered.
+    let buf = art_buf(&a, ArtMode::HalfBlock, 100, 10, &theme);
+    assert_eq!(drawn_box(&buf), (20, 10));
+    assert_eq!(buf[(40, 0)].symbol(), "▀");
+    assert_eq!(buf[(39, 0)].symbol(), " ");
+    // 2:1 image in a square-ish area keeps its shape too.
+    let wide = Artwork::from_bytes(&png(1000, 500)).unwrap();
+    let buf = art_buf(&wide, ArtMode::Blocks, 40, 40, &theme);
+    assert_eq!(drawn_box(&buf), (40, 10));
+    // Mono depth falls back to an uncolored ASCII ramp.
+    let buf = art_buf(
+        &a,
+        ArtMode::HalfBlock,
+        40,
+        20,
+        &theme.adapt(ColorDepth::Mono),
+    );
+    assert!(buf.content().iter().all(|c| c.symbol() != "▀"));
+    assert!(
+        buf.content()
+            .iter()
+            .any(|c| "@%#*+=-:.".contains(c.symbol()))
+    );
+    // Braille produces dot patterns.
+    let buf = art_buf(&a, ArtMode::Braille, 40, 20, &theme);
+    assert!(buf.content().iter().any(|c| {
+        c.symbol()
+            .chars()
+            .all(|ch| ('\u{2801}'..='\u{28FF}').contains(&ch))
+    }));
+}
+
+#[test]
+fn app_with_artwork_renders() {
+    let mut app = populated();
+    app.artwork = Some(Arc::new(cover()));
+    for theme in roock::config::THEMES {
+        app.config.theme = theme.to_string();
+        for mode in ART_MODES {
+            app.config.artwork = mode;
+            for (w, h) in [(80, 24), (120, 40)] {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                term.draw(|f| ui::draw_with_theme(f, &app, &Theme::by_name(theme)))
+                    .unwrap();
+                let buf = term.backend().buffer();
+                // Vinyl placeholder has a few '▀' too; a half-block cover has dozens.
+                let halves = buf.content().iter().filter(|c| c.symbol() == "▀").count();
+                assert_eq!(
+                    halves > 20,
+                    mode == ArtMode::HalfBlock,
+                    "{theme} {mode:?} {w}x{h}"
+                );
+                let t = render(&app, w, h);
+                assert!(t.contains("NOW PLAYING") && t.contains("Track 3"), "{t}");
+            }
+        }
+    }
+    // Off keeps the vinyl placeholder.
+    app.config.artwork = ArtMode::Off;
+    assert!(render(&app, 80, 24).contains('●'));
+}
+
+#[test]
+fn every_vis_mode_empty_and_populated() {
+    let empty_vis = App::new(Config::default()).vis;
+    let mut app = populated();
+    for vis in [empty_vis, app.vis.clone()] {
+        app.vis = vis;
+        for mode in VisMode::ALL {
+            app.vis_mode = mode;
+            for fs in [false, true] {
+                app.fullscreen = fs;
+                for (w, h) in [(20, 5), (40, 12), (80, 24), (120, 40), (250, 80)] {
+                    let t = render(&app, w, h);
+                    if fs {
+                        assert!(t.contains("[F] exit") || w < 60, "{mode:?} {w}x{h}\n{t}");
+                        assert!(!t.contains("QUEUE"));
+                    }
+                }
+            }
+        }
+    }
+}
 /// Visual check: `cargo test --test ui dump -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -443,6 +653,11 @@ fn dump() {
     let mut app = populated();
     println!("{}", render(&App::new(Config::default()), 80, 24));
     println!("{}", render(&app, 100, 30));
+    app.artwork = Some(Arc::new(cover()));
+    for mode in [ArtMode::Ascii, ArtMode::Braille] {
+        app.config.artwork = mode;
+        println!("{}", render(&app, 120, 40));
+    }
     app.vis_mode = VisMode::Waveform;
     println!("{}", render(&app, 60, 15));
     app.vis_mode = VisMode::Circular;

@@ -47,8 +47,9 @@ struct Bar {
 }
 
 /// Resample `bands` into bars fitting `width` columns (max of each group keeps transients visible).
-fn layout_bars(vis: &VisualizerSnapshot, width: usize) -> Vec<Bar> {
-    let len = vis.bands.len();
+/// Peaks and edges come from `vis` and are valid for any band vector of `vis.bands.len()`.
+fn layout_bars(vis: &VisualizerSnapshot, bands: &[f32], width: usize) -> Vec<Bar> {
+    let len = bands.len();
     if len == 0 || width == 0 {
         return Vec::new();
     }
@@ -67,7 +68,7 @@ fn layout_bars(vis: &VisualizerSnapshot, width: usize) -> Vec<Bar> {
             Bar {
                 x: pad + i * slot,
                 w: bw,
-                v: max(&vis.bands[a..b]),
+                v: max(&bands[a..b]),
                 peak: vis.peaks.get(a..b).map(max).unwrap_or(0.0),
                 hz: edges_ok.then(|| (vis.band_edges_hz[a], vis.band_edges_hz[b])),
             }
@@ -114,7 +115,7 @@ pub fn spectrum(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &
         height: area.height - axis as u16,
         ..area
     };
-    let bars = layout_bars(vis, area.width as usize);
+    let bars = layout_bars(vis, &vis.bands, area.width as usize);
     if bars.is_empty() {
         baseline(buf, bars_area, bars_area.bottom().saturating_sub(1), theme);
     } else {
@@ -176,8 +177,9 @@ fn freq_axis(buf: &mut Buffer, area: Rect, bars: &[Bar], theme: &Theme) {
     }
 }
 
-/// Spectrum mirrored around the horizontal center line.
-pub fn mirror(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Theme) {
+/// Spectrum mirrored around the horizontal center line: left channel up, right channel down
+/// (both fall back to the mono bands when per-channel bands are missing).
+pub fn mirror<'a>(buf: &mut Buffer, area: Rect, vis: &'a VisualizerSnapshot, theme: &Theme) {
     let up_h = area.height.div_ceil(2);
     let up = Rect {
         height: up_h,
@@ -188,14 +190,22 @@ pub fn mirror(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Th
         height: area.height - up_h,
         ..area
     };
-    let bars = layout_bars(vis, area.width as usize);
+    let chan = |c: &'a [f32]| {
+        if c.len() == vis.bands.len() {
+            c
+        } else {
+            &vis.bands[..]
+        }
+    };
+    let (left, right) = (chan(&vis.bands_left), chan(&vis.bands_right));
+    let bars = layout_bars(vis, left, area.width as usize);
     if bars.is_empty() {
         baseline(buf, up, up.bottom().saturating_sub(1), theme);
         return;
     }
     bars_up(buf, up, &bars, theme);
     let h = down.height as usize;
-    for bar in &bars {
+    for bar in &layout_bars(vis, right, area.width as usize) {
         let halves = (bar.v * (h * 2) as f32).round() as usize;
         for dx in 0..bar.w {
             let x = area.x + (bar.x + dx) as u16;
@@ -311,7 +321,11 @@ pub fn waveform(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &
     });
 }
 
-/// Mono (L+R)/2 oscilloscope over the full area.
+/// Mono (L+R)/2 time-trace oscilloscope over the full area.
+///
+/// Triggered like a hardware scope: the window (half the buffer) starts at the first rising
+/// zero crossing in the first half, so periodic signals stand still between frames. Without a
+/// crossing (silence, DC) the window starts at the oldest sample.
 pub fn oscilloscope(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Theme) {
     let mono: Vec<f32> = match (vis.wave_left.is_empty(), vis.wave_right.is_empty()) {
         (false, false) => vis
@@ -323,14 +337,27 @@ pub fn oscilloscope(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, them
         (false, true) => vis.wave_left.clone(),
         _ => vis.wave_right.clone(),
     };
+    let win = triggered(&mono);
     let mut c = Braille::new(area);
     let h = c.h as f32;
-    trace(&mut c, &mono, 0.0, h);
+    trace(&mut c, win, 0.0, h);
     let rows = area.height as usize;
     c.draw(buf, area, |row| {
         let d = (row as f32 + 0.5) / rows as f32 - 0.5;
         theme.grad(d.abs() * 2.0)
     });
+}
+
+/// Half-length window starting at the first rising zero crossing in the first half.
+fn triggered(s: &[f32]) -> &[f32] {
+    let win = s.len() / 2;
+    if win < 2 {
+        return s;
+    }
+    let start = (1..=s.len() - win)
+        .find(|&i| s[i - 1] <= 0.0 && s[i] > 0.0)
+        .unwrap_or(0);
+    &s[start..start + win]
 }
 
 /// Radial bars around a base circle; Braille dots are ~square so the circle keeps its aspect.
@@ -339,8 +366,10 @@ pub fn circular(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &
     let (cx, cy) = (c.w as f32 / 2.0, c.h as f32 / 2.0);
     let rmax = (cx.min(cy) - 1.0).max(1.0);
     let r0 = rmax * 0.35;
-    for i in 0..360 {
-        let a = (i as f32).to_radians();
+    // One dot per unit of circumference keeps the ring closed at any size.
+    let n_ring = ((std::f32::consts::TAU * r0).ceil() as usize).clamp(16, 4096);
+    for i in 0..n_ring {
+        let a = std::f32::consts::TAU * i as f32 / n_ring as f32;
         c.set(
             (cx + r0 * a.cos()).round() as i64,
             (cy + r0 * a.sin()).round() as i64,
@@ -432,6 +461,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn oscilloscope_trigger_and_circle_aspect() {
+        let s: Vec<f32> = (0..200).map(|i| ((i as f32 + 7.0) / 10.0).sin()).collect();
+        let w = triggered(&s);
+        assert_eq!(w.len(), 100);
+        assert!(
+            w[0] > 0.0 && w[0] < 0.2,
+            "starts just after rising zero crossing"
+        );
+        assert_eq!(triggered(&[0.5; 10]).len(), 5);
+        assert!(triggered(&[]).is_empty() && triggered(&[1.0]).len() == 1);
+
+        // Ring only (no bands): bounding box is twice as wide as tall in cells = round on screen.
+        let area = Rect::new(0, 0, 60, 30);
+        let mut buf = Buffer::empty(area);
+        circular(
+            &mut buf,
+            area,
+            &VisualizerSnapshot::default(),
+            &Theme::by_name("nord"),
+        );
+        let lit: Vec<(u16, u16)> = (0..30)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .filter(|&(x, y)| buf[(x, y)].symbol() != " ")
+            .collect();
+        let span = |f: fn(&(u16, u16)) -> u16| {
+            lit.iter().map(f).max().unwrap() - lit.iter().map(f).min().unwrap() + 1
+        };
+        let (bw, bh) = (span(|p| p.0), span(|p| p.1));
+        assert!((bw as i32 - 2 * bh as i32).abs() <= 2, "{bw}x{bh}");
+    }
+
+    #[test]
+    fn mirror_left_up_right_down() {
+        let mut v = snap(32);
+        v.bands_left = vec![1.0; 32];
+        v.bands_right = vec![0.0; 32];
+        let area = Rect::new(0, 0, 40, 10);
+        let mut buf = Buffer::empty(area);
+        mirror(&mut buf, area, &v, &Theme::by_name("nord"));
+        let row = |y: u16| (0..40).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(row(0).contains('█'));
+        assert!(row(9).trim().is_empty(), "{}", row(9));
     }
 
     #[test]
