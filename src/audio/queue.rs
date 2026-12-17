@@ -1,4 +1,4 @@
-//! Play queue semantics (audio-owned). Pure data; the app drives the engine from it.
+//! Play queue semantics. Pure data; the app drives the engine from it.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

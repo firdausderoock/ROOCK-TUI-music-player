@@ -1,4 +1,4 @@
-//! M3U/M3U8 import/export (library-owned).
+//! M3U/M3U8 import/export.
 //!
 //! Non-UTF-8 paths are written lossily: M3U is a text format.
 

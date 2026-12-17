@@ -1,5 +1,5 @@
-//! Cover art: decode once, render as colored ASCII / half-blocks / Braille (tui-owned).
-//! Public API is the lead contract.
+//! Cover art: decode once, render as colored ASCII / half-blocks / Braille.
+//! Public API is the stable interface.
 //!
 //! Rendering samples the ≤160 px buffer directly every frame (area-averaged grid, at most a
 //! few tens of thousands of pixel reads). That is cheap enough at 60 FPS and avoids a cache

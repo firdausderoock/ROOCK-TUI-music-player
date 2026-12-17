@@ -1,4 +1,4 @@
-//! Internal terminal file browser (tui-owned). Public API is the lead contract.
+//! Internal terminal file browser. Public API is the stable interface.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

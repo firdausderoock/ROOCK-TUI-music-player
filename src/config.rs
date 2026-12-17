@@ -1,4 +1,4 @@
-//! TOML config in the platform config dir (lead-owned). Invalid values fall back to defaults.
+//! TOML config in the platform config dir. Invalid values fall back to defaults.
 
 use std::path::{Path, PathBuf};
 

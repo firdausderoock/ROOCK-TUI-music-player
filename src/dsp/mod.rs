@@ -1,4 +1,4 @@
-//! DSP worker (dsp-owned). Public API below is the lead contract.
+//! DSP worker. Public API below is the stable interface.
 //!
 //! Visualization latency ≈ window/2 (fft_size/2 samples; 4096 @ 48 kHz ≈ 43 ms),
 //! plus up to one DSP tick (1/fps), one UI frame and one device buffer (the tap is

@@ -1,4 +1,4 @@
-//! Color themes and terminal color-capability fallback (tui-owned).
+//! Color themes and terminal color-capability fallback.
 
 use std::sync::OnceLock;
 

@@ -1,4 +1,4 @@
-//! Symphonia decoding: probe, decode to interleaved stereo f32, seek (audio-owned).
+//! Symphonia decoding: probe, decode to interleaved stereo f32, seek.
 
 use std::fs::File;
 use std::path::Path;

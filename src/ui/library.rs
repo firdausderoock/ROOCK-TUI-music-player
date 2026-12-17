@@ -1,4 +1,4 @@
-//! Library panel: views, search, favorites, playlists (tui-owned). Public API is the lead contract.
+//! Library panel: views, search, favorites, playlists. Public API is the stable interface.
 //!
 //! Keys reach `handle_key` only while the library panel has focus. Return `Unhandled` for keys the
 //! panel doesn't use so global shortcuts (space, n/p, +/-, ...) still work; while the search box or a

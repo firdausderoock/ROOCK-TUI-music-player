@@ -1,4 +1,4 @@
-//! Rendering (tui-owned). Entry point contract: `draw(frame, &App)`; must never panic on any size.
+//! Rendering. Entry point contract: `draw(frame, &App)`; must never panic on any size.
 //!
 //! Layouts: full (≥ 80x20), compact (smaller), fullscreen visualizer (`app.fullscreen`),
 //! and a "terminal too small" notice below 20x5. Overlays: file browser, then help on top.

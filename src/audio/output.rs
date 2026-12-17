@@ -1,4 +1,4 @@
-//! Native output via cpal (audio-owned).
+//! Native output via cpal.
 //!
 //! The data callback is real-time safe: no blocking locks (only `try_lock`, contended solely while
 //! an old and a rebuilt stream overlap), no allocation, no IO. It pops interleaved stereo f32

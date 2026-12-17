@@ -1,4 +1,4 @@
-//! App state, event loop, integration (lead-owned). The `App` fields are the UI contract.
+//! App state, event loop, integration. The `App` fields are the UI contract.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};

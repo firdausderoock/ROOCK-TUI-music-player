@@ -37,21 +37,9 @@ UI thread: crossterm events + AudioEvent/ScanEvent mpsc polling + draw at config
 - Audio owns transport; app owns queue (`audio::queue::Queue` pure data) and drives `AudioCommand::Load` on `Finished`.
 - Latency of visualization ≈ one device buffer (tap is written in the same callback that feeds the device).
 
-## Contracts (lead-owned)
+## Stable internal APIs
 
 `src/types.rs`, `src/audio/buffer.rs`, `src/audio/mod.rs` public API, `src/dsp/mod.rs` public API,
 `src/library/scanner.rs` + `metadata.rs` signatures, `src/ui/file_browser.rs` public API,
 `src/input/mod.rs::Action`, `src/app.rs::App` fields, `Cargo.toml`/`Cargo.lock`.
 
-## Ownership map
-
-| Role | Files |
-|---|---|
-| lead | Cargo.*, src/{main,lib,cli,config,app,types}.rs, src/audio/buffer.rs, docs/ |
-| audio | src/audio/{decoder,output,player,queue}.rs, tests/codecs.rs |
-| dsp | src/dsp/** (except public API) |
-| tui | src/ui/**, src/input/keybindings.rs |
-| library | src/library/** |
-| qa | tests/**, .github/workflows/**, README codec matrix |
-
-Parallel work: one git worktree + branch per role, disjoint files, lead merges.

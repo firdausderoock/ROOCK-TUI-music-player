@@ -1,4 +1,4 @@
-//! SQLite library: tracks, favorites, history, playlists, session (library-owned).
+//! SQLite library: tracks, favorites, history, playlists, session.
 //!
 //! Paths are references, never copies. Encoding of `tracks.path`: valid UTF-8 paths are
 //! stored as TEXT; on unix, non-UTF-8 paths are stored as a BLOB of the raw OS bytes

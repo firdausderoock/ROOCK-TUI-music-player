@@ -1,4 +1,4 @@
-//! Default key map for the main view (tui-owned).
+//! Default key map for the main view.
 //!
 //! Queue reordering: Ctrl+↑/Ctrl+↓ or Shift+K/Shift+J (`K`/`J`); plain `k`/`j` move the cursor.
 //! Seeking: ←/h →/l ±5 s, Shift+←/H Shift+→/L ±30 s.

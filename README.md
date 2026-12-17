@@ -42,9 +42,6 @@ no account, no network.
 - **It never touches your music.** The library stores paths only; nothing ever writes to, renames or deletes
   your audio files.
 - **About 9,600 lines of Rust** and 100+ automated tests, from the decoder to the screen.
-- **Built by a team of AI agents.** It was planned on a Kanban board and built by
-  [Hermes Agent](https://hermes-agent.nousresearch.com) profiles (lead, designer, developer and tester), with
-  deroock calling the shots.
 
 ## Install
 

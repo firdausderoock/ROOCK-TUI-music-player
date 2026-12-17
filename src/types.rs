@@ -1,4 +1,4 @@
-//! Shared contracts (lead-owned). Change only via the lead.
+//! Shared contracts.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

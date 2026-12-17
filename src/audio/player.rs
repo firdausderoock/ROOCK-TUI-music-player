@@ -1,4 +1,4 @@
-//! Engine thread: transport state machine (audio-owned).
+//! Engine thread: transport state machine.
 //!
 //! Threads: `roock-audio-engine` (commands, events, position, device recovery) and
 //! `roock-audio-decode` (one long-lived worker: decode, resample, push into the SPSC ring).

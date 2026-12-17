@@ -1,4 +1,4 @@
-//! Async file discovery (library-owned). Public API is the lead contract.
+//! Async file discovery. Public API is the stable interface.
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;

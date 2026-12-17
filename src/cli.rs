@@ -1,4 +1,4 @@
-//! Command line (lead-owned).
+//! Command line.
 
 use std::path::PathBuf;
 

@@ -1,4 +1,4 @@
-//! Bounded, lock-free PCM tap from the audio callback to the DSP worker (lead-owned contract).
+//! Bounded, lock-free PCM tap from the audio callback to the DSP worker.
 //! Samples are interleaved stereo f32 at the output device rate.
 
 use std::sync::Arc;

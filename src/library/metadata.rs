@@ -1,4 +1,4 @@
-//! Tag/property reading via lofty (library-owned). Public API is the lead contract.
+//! Tag/property reading via lofty. Public API is the stable interface.
 
 use std::fs::File;
 use std::io::BufReader;

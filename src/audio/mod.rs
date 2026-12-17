@@ -1,4 +1,4 @@
-//! Audio engine (audio-owned, except `buffer.rs` and the public API below which are lead contracts).
+//! Audio engine.
 //!
 //! Architecture: one persistent native output stream (cpal) at the device's default config.
 //! A decoder thread (symphonia) decodes, converts to stereo f32, resamples to the device rate and

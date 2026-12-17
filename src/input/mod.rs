@@ -1,4 +1,4 @@
-//! Key handling. `Action` is the lead contract; `keybindings` is tui-owned.
+//! Key handling. `Action` is the app-wide action set; `keybindings` maps keys to it.
 
 pub mod keybindings;
 
