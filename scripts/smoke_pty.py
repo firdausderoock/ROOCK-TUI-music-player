@@ -62,7 +62,7 @@ dump("01_start")
 for i, step in enumerate(steps):
     name, _, arg = step.partition(":")
     if name == "key":
-        key({"SPACE": " ", "ESC": "\x1b", "ENTER": "\r", "DOWN": "\x1b[B", "RIGHT": "\x1b[C"}.get(arg, arg))
+        key({"SPACE": " ", "ESC": "\x1b", "ENTER": "\r", "TAB": "\t", "DOWN": "\x1b[B", "RIGHT": "\x1b[C"}.get(arg, arg))
     elif name == "wait":
         pump(float(arg))
     elif name == "dump":
