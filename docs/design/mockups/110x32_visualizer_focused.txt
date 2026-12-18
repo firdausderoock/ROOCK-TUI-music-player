@@ -1,0 +1,32 @@
+╭─ ◈ R O O C K ─ Your music. Your terminal. Your rules. ──────────── ▶ PLAYING / ⇄ SHUF / ↻ OFF ─ ● OFFLINE ─╮
+│  LIBRARY                                                        NOW PLAYING                                │
+│ ▸ All tracks  248   Folders         6         :-:  :-:                                                     │
+│   Albums       16   Favorites      14     .:. .++..++. .:.      ♥ Midnight City                            │
+│   Artists      17   Recent         30     :-++:.%--%.:++-:      M83                                        │
+│   Genres        9   Playlists       3        :*@.@@.@*:         Hurry Up, We're Dreaming (2011)            │
+│  FILESYSTEM                             .-=+#%@@@●@@@@%#+=-.                                               │
+│   Open file or folder             [O]        :*@.@@.@*:         FLAC · 44.1 kHz · 16-bit · stereo          │
+│ ─────────────────────────────────────     :-++:.%--%.:++-:      1411 kbps                                  │
+│  QUEUE · 248                              .:. .++..++. .:.                                                 │
+│   Oblivion — Grimes              4:11         :-:  :-:                                                     │
+│   Teardrop — Massive Attack      5:29                                                                      │
+│   Windowlicker — Aphex Twin      6:07                                                                      │
+│   Archangel — Burial             3:58  ─────────────────────────────────────────────────────────────────── │
+│   Kiara — Bonobo                 3:50   SPECTRUM / FFT 4096                                         ● LIVE │
+│   Strobe — deadmau5             10:37    ▔                                                                 │
+│   Innerbloom — RÜFÜS DU SOL      9:38    ▇                                                                 │
+│   Opus — Eric Prydz              9:03    ▇ ▔ ▔ ▁   ▔                                                       │
+│   Gooey — Glass Animals          4:49  ▅ ▇ ▄ ▆ ▇   ▆   ▔     ▔   ▔ ▔                                       │
+│   Intro — The xx                 2:07  ▇ ▇ ▇ ▇ ▇ ▔ ▇ ▔ ▃ ▔   ▅   ▅   ▔ ▔                                   │
+│   Reunion — M83                  3:55  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▄ ▇ ▇ ▂ ▇ ▃ ▇ ▇ ▆ ▇ ▔ ▔                               │
+│ ▶ Midnight City — M83            4:03  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▄ ▇ ▔ ▔     ▔                     │
+│   Wait — M83                     5:43  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▅ ▅ ▄ ▔ ▃ ▔ ▔ ▔   ▔ ▔     ▔   │
+│   Nightcall — Kavinsky           4:19  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▅ ▇ ▆ ▄ ▆ ▂ ▅ ▂ ▂   │
+│   Genesis — Justice              3:54  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇   │
+│   Svefn-g-englar — Sigur Rós    10:04  20Hz          100      250    500  1kHz     2.5k    5k        20kHz │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 01:42 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●────────────────────────────────────────────────────── 04:03 │
+│ VOL 70%                                          ⏮   ⏸   ⏭                                        12 / 248 │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ › Restored queue (248 tracks)                                                                              │
+╰─ [O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit [V] Visualizer ──────────────────────────╯

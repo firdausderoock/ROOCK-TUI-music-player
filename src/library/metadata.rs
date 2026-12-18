@@ -15,9 +15,18 @@ use crate::types::TrackInfo;
 
 /// Read tags and properties. Never fails: falls back to `TrackInfo::from_path`.
 pub fn read_track(path: &Path) -> TrackInfo {
+    read_tags(path, ParseOptions::new())
+}
+
+/// Playback and session restore need tags, not embedded picture data.
+pub(crate) fn queue_track(path: &Path) -> TrackInfo {
+    read_tags(path, ParseOptions::new().read_cover_art(false))
+}
+
+fn read_tags(path: &Path, options: ParseOptions) -> TrackInfo {
     let mut info = TrackInfo::from_path(path);
     // lofty is hardened against bad input, but a panic here must never reach the UI.
-    let Ok(Some((file, mp4_codec))) = std::panic::catch_unwind(|| open(path, true)) else {
+    let Ok(Some((file, mp4_codec))) = std::panic::catch_unwind(|| open(path, options)) else {
         tracing::debug!("metadata: fallback for {}", path.display());
         return info;
     };
@@ -64,7 +73,9 @@ pub fn read_track(path: &Path) -> TrackInfo {
 
 /// Embedded front cover (or first picture) bytes, if any.
 pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
-    let (file, _) = std::panic::catch_unwind(|| open(path, false)).ok()??;
+    let (file, _) =
+        std::panic::catch_unwind(|| open(path, ParseOptions::new().read_properties(false)))
+            .ok()??;
     let pics = || file.tags().iter().flat_map(|t| t.pictures());
     pics()
         .find(|p| p.pic_type() == PictureType::CoverFront)
@@ -74,8 +85,7 @@ pub fn read_cover(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Parse tags (+ properties) without decoding. MP4 is read concretely to learn AAC vs ALAC.
-fn open(path: &Path, properties: bool) -> Option<(TaggedFile, Option<Mp4Codec>)> {
-    let opts = ParseOptions::new().read_properties(properties);
+fn open(path: &Path, opts: ParseOptions) -> Option<(TaggedFile, Option<Mp4Codec>)> {
     let probe = Probe::open(path)
         .ok()?
         .options(opts)

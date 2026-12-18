@@ -23,6 +23,7 @@ use crate::ui::library::LibOutcome;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
+    Listening,
     Queue,
     Library,
     Visualizer,
@@ -45,6 +46,9 @@ pub struct App {
     pub focus: Panel,
     pub browser: Option<FileBrowser>,
     pub show_help: bool,
+    /// First visible help row; clamped to `help_max` (the last render's limit).
+    pub help_scroll: usize,
+    pub help_max: std::cell::Cell<usize>,
     /// Transient one-line message (errors, scan results).
     pub status: Option<String>,
     /// (visited, found) while a scan runs.
@@ -63,7 +67,8 @@ pub struct App {
 impl App {
     pub fn new(config: Config) -> Self {
         Self {
-            vis_mode: config.visualizer,
+            // Saved modes predate the listening view. Only explicit CLI flags override it.
+            vis_mode: VisMode::Orbit,
             config,
             ..Default::default()
         }
@@ -108,6 +113,7 @@ fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
         for ev in handle.events.iter() {
             let msg = match ev {
                 scanner::ScanEvent::Batch(paths) => {
+                    // Upserted into the library: read_track keeps has_cover correct.
                     ImportMsg::Tracks(paths.iter().map(|p| metadata::read_track(p)).collect())
                 }
                 scanner::ScanEvent::Progress { visited, found } => {
@@ -142,8 +148,6 @@ pub struct Runtime {
     import: Option<Import>,
     /// Consecutive failed loads, to stop skipping when every file fails.
     load_errors: usize,
-    art_tx: mpsc::Sender<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
-    art_rx: Receiver<(PathBuf, Option<crate::ui::artwork::Artwork>)>,
     db: Library,
     keymap: keybindings::Keymap,
 }
@@ -170,7 +174,6 @@ impl Runtime {
             path: track.path.clone(),
             start_paused: false,
         });
-        self.load_artwork(track.path.clone());
         if let Err(e) = self.db.record_play(&track.path) {
             tracing::warn!("history: {e:#}");
         }
@@ -196,6 +199,31 @@ impl Runtime {
     fn handle_action(&mut self, action: Action) {
         let app = &mut self.app;
         let len = app.queue.items.len();
+        if matches!(
+            action,
+            Action::Up
+                | Action::Down
+                | Action::PageUp
+                | Action::PageDown
+                | Action::Top
+                | Action::Bottom
+                | Action::MoveUp
+                | Action::MoveDown
+                | Action::RemoveFromQueue
+        ) {
+            let hidden = app.fullscreen || app.focus != Panel::Queue;
+            app.fullscreen = false;
+            app.focus = Panel::Queue;
+            // Reveal the selection before destructive edits.
+            if hidden
+                && matches!(
+                    action,
+                    Action::RemoveFromQueue | Action::MoveUp | Action::MoveDown
+                )
+            {
+                return;
+            }
+        }
         match action {
             Action::Quit => app.should_quit = true,
             Action::TogglePlay => match app.play_state {
@@ -234,7 +262,6 @@ impl Runtime {
             }
             Action::CycleVisualizer => {
                 app.vis_mode = app.vis_mode.next();
-                app.config.visualizer = app.vis_mode;
             }
             Action::ToggleFullscreen => app.fullscreen = !app.fullscreen,
             Action::CycleTheme => {
@@ -273,6 +300,9 @@ impl Runtime {
                     app.show_help = false;
                 } else if app.fullscreen {
                     app.fullscreen = false;
+                } else if app.focus != Panel::Listening {
+                    app.focus = Panel::Listening;
+                    app.queue_cursor = app.queue.current.unwrap_or(app.queue_cursor);
                 } else if self.import.take().is_some() {
                     self.app.scanning = None;
                     self.app.status = Some("Scan cancelled".into());
@@ -337,47 +367,35 @@ impl Runtime {
                 }
             }
             Action::Search => {
+                app.fullscreen = false;
                 app.focus = Panel::Library;
                 app.library.search = Some(String::new());
             }
-            Action::FocusNext => {
-                app.focus = match app.focus {
-                    Panel::Queue => Panel::Library,
-                    Panel::Library => Panel::Visualizer,
-                    Panel::Visualizer => Panel::Queue,
+            Action::FocusNext | Action::FocusPrev => {
+                app.fullscreen = false;
+                let panels = [
+                    Panel::Listening,
+                    Panel::Library,
+                    Panel::Visualizer,
+                    Panel::Queue,
+                ];
+                let i = panels
+                    .iter()
+                    .position(|p| *p == app.focus)
+                    .unwrap_or_default();
+                let step = if action == Action::FocusNext {
+                    1
+                } else {
+                    panels.len() - 1
+                };
+                app.focus = panels[(i + step) % panels.len()];
+                if app.focus == Panel::Listening {
+                    app.queue_cursor = app.queue.current.unwrap_or(app.queue_cursor);
                 }
             }
-            Action::FocusPrev => {
-                app.focus = match app.focus {
-                    Panel::Queue => Panel::Visualizer,
-                    Panel::Library => Panel::Queue,
-                    Panel::Visualizer => Panel::Library,
-                }
-            }
-            Action::ToggleHelp => app.show_help = !app.show_help,
-            Action::CycleArtwork => {
-                app.config.artwork = app.config.artwork.next();
-                app.status = Some(format!("Artwork: {:?}", app.config.artwork));
-            }
-        }
-    }
-
-    /// Decode the cover off the UI thread; result arrives via `art_rx`.
-    fn load_artwork(&mut self, path: PathBuf) {
-        self.app.artwork = None;
-        let tx = self.art_tx.clone();
-        std::thread::spawn(move || {
-            let art = metadata::read_cover(&path)
-                .and_then(|b| crate::ui::artwork::Artwork::from_bytes(&b));
-            let _ = tx.send((path, art));
-        });
-    }
-
-    fn poll_artwork(&mut self) {
-        while let Ok((path, art)) = self.art_rx.try_recv() {
-            // Drop results for tracks that are no longer playing.
-            if self.app.now_playing.as_ref().map(|t| &t.path) == Some(&path) {
-                self.app.artwork = art.map(std::sync::Arc::new);
+            Action::ToggleHelp => {
+                app.show_help = !app.show_help;
+                app.help_scroll = 0;
             }
         }
     }
@@ -416,12 +434,21 @@ impl Runtime {
         if self.app.show_help {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
                 self.app.show_help = false;
+            } else {
+                crate::ui::help::scroll(&mut self.app, &key);
             }
             return;
         }
-        if self.app.focus == Panel::Library {
-            let queue = self.app.queue.items.clone();
-            match self.app.library.handle_key(&key, &mut self.db, &queue) {
+        if self.app.focus == Panel::Library && !self.app.fullscreen {
+            if key.code == KeyCode::Esc && self.app.library.at_views() {
+                self.handle_action(Action::Back);
+                return;
+            }
+            match self
+                .app
+                .library
+                .handle_key(&key, &mut self.db, &self.app.queue.items)
+            {
                 LibOutcome::Unhandled => {}
                 LibOutcome::None => return,
                 LibOutcome::Status(s) => {
@@ -446,6 +473,26 @@ impl Runtime {
         }
         if let Some(a) = self.keymap.map(&key) {
             self.handle_action(a);
+        }
+    }
+
+    fn poll_visualizer(&mut self) {
+        match self.app.play_state {
+            PlayState::Paused if self.app.vis_mode == VisMode::Orbit => (),
+            PlayState::Stopped => self.app.vis = VisualizerSnapshot::default(),
+            _ => {
+                let snap = self.dsp.snapshot();
+                if self.audio.as_ref().is_some_and(|a| {
+                    a.status
+                        .generation
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        != snap.generation
+                }) {
+                    self.app.vis = VisualizerSnapshot::default();
+                } else {
+                    self.app.vis = snap;
+                }
+            }
         }
     }
 
@@ -623,16 +670,13 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let device = cli.device.clone().or_else(|| config.output_device.clone());
     if let Some(t) = &cli.theme {
-        let t = t.to_lowercase();
-        anyhow::ensure!(
-            config::THEMES.contains(&t.as_str()),
-            "unknown theme '{t}'. Available: {}",
-            config::THEMES.join(", ")
-        );
-        config.theme = t;
-    }
-    if let Some(v) = cli.visualizer {
-        config.visualizer = v;
+        let Some(name) = config::resolve_theme(t) else {
+            anyhow::bail!(
+                "unknown theme '{t}'. Available: {}",
+                config::THEMES.join(", ")
+            );
+        };
+        config.theme = name.into();
     }
     let mut paths = cli.paths.clone();
     paths.extend(cli.directory.clone());
@@ -660,6 +704,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     );
 
     let mut app = App::new(config.clone());
+    if let Some(mode) = cli.visualizer {
+        app.vis_mode = mode;
+    }
     app.audio_ok = audio.is_some();
     app.queue.repeat = config.repeat;
     if config.shuffle {
@@ -668,7 +715,6 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
     if !app.audio_ok {
         app.status = Some("No audio output device found — playback disabled".into());
     }
-    let (art_tx, art_rx) = mpsc::channel();
     let db = Library::default_path()
         .ok_or_else(|| anyhow::anyhow!("no data directory"))
         .and_then(|p| Library::open(&p))
@@ -684,8 +730,6 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         dsp,
         import: None,
         load_errors: 0,
-        art_tx,
-        art_rx,
         db,
         keymap,
     };
@@ -701,7 +745,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             .queue
             .iter()
             .filter(|p| p.exists())
-            .map(|p| metadata::read_track(p))
+            .map(|p| metadata::queue_track(p))
             .collect();
         if !tracks.is_empty() {
             let cur = s.current.and_then(|c| s.queue.get(c)).cloned();
@@ -728,8 +772,9 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyh
     let mut dirty = true;
     while !rt.app.should_quit {
         let fps = rt.app.config.fps.clamp(15, 60);
-        // Idle (nothing playing, visualizer settled): redraw at 4 FPS.
-        let idle = rt.app.play_state != PlayState::Playing && !rt.app.vis.active;
+        // A paused Orbit deliberately retains an active snapshot.
+        let idle = rt.app.play_state != PlayState::Playing
+            && (rt.app.vis_mode == VisMode::Orbit || !rt.app.vis.active);
         let frame = Duration::from_secs_f64(1.0 / if idle { 4.0 } else { fps as f64 });
         let timeout = frame.saturating_sub(last_draw.elapsed());
         if event::poll(timeout)? {
@@ -748,13 +793,99 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyh
         }
         rt.poll_audio();
         rt.poll_import();
-        rt.poll_artwork();
         if dirty || last_draw.elapsed() >= frame {
-            rt.app.vis = rt.dsp.snapshot();
+            rt.poll_visualizer();
             terminal.draw(|f| crate::ui::draw(f, &rt.app))?;
             last_draw = Instant::now();
             dirty = false;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::analyzer::tests::stereo_sine;
+
+    fn headless() -> Runtime {
+        let (_, tap) = buffer::pcm_tap(64);
+        Runtime {
+            app: App::new(Config::default()),
+            audio: None,
+            dsp: dsp::spawn(tap, DspConfig::default()),
+            import: None,
+            load_errors: 0,
+            db: Library::open_in_memory().unwrap(),
+            keymap: Default::default(),
+        }
+    }
+
+    #[test]
+    fn paused_orbit_holds_last_frame_while_dsp_decays() {
+        let mut rt = headless();
+        let mut analyzer = dsp::Analyzer::new(&DspConfig::default(), 48_000);
+        analyzer.push(&stereo_sine(48000, 4096, 80., 440., 0));
+        *rt.dsp.latest.lock().unwrap() = analyzer.analyze(true).clone();
+        rt.app.play_state = PlayState::Playing;
+        rt.poll_visualizer();
+        let before = rt.app.vis.clone();
+        assert!(before.rms_left > 0.);
+        rt.app.play_state = PlayState::Paused;
+        *rt.dsp.latest.lock().unwrap() = analyzer.analyze(false).clone();
+        rt.poll_visualizer();
+        assert!(rt.app.vis == before, "pause must hold the full snapshot");
+        rt.app.play_state = PlayState::Stopped;
+        rt.poll_visualizer();
+        assert_eq!(rt.app.vis, VisualizerSnapshot::default());
+    }
+
+    #[test]
+    fn listening_navigation() {
+        let mut rt = headless();
+        for (key, panel) in [
+            (KeyCode::Tab, Panel::Library),
+            (KeyCode::Tab, Panel::Visualizer),
+            (KeyCode::Tab, Panel::Queue),
+            (KeyCode::Esc, Panel::Listening),
+            (KeyCode::BackTab, Panel::Queue),
+            (KeyCode::Tab, Panel::Listening),
+            (KeyCode::Down, Panel::Queue),
+            (KeyCode::Esc, Panel::Listening),
+        ] {
+            rt.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+            assert_eq!(rt.app.focus, panel);
+        }
+        rt.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+        assert!(rt.app.fullscreen);
+        assert_eq!(rt.app.vis_mode, VisMode::Orbit);
+        rt.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert_eq!(rt.app.vis_mode, VisMode::Spectrum);
+    }
+
+    #[test]
+    fn import_stores_has_cover() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let fx = dir.join("sine_cover.mp3");
+        let mut rt = headless();
+        // Stale row from a cover-less read must be overwritten, not kept.
+        rt.db.upsert_tracks(&[metadata::queue_track(&fx)]).unwrap();
+        rt.import = Some(Import {
+            rx: spawn_import(vec![fx], false),
+            mode: ImportMode::Enqueue,
+            first_batch: true,
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.import.is_some() {
+            assert!(Instant::now() < deadline, "import timed out");
+            rt.poll_import();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rows = rt.db.tracks_in_folder(&dir).unwrap();
+        let row = rows
+            .iter()
+            .find(|t| t.path.ends_with("sine_cover.mp3"))
+            .expect("imported row");
+        assert!(row.has_cover);
+    }
 }

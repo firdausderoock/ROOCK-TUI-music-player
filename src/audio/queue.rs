@@ -35,7 +35,10 @@ fn shuffled(n: usize) -> Vec<usize> {
 impl Queue {
     pub fn add(&mut self, tracks: Vec<TrackInfo>) {
         self.items.extend(tracks);
-        self.order.clear(); // regenerated lazily
+        self.order.clear();
+        if self.shuffle && self.current.is_some() {
+            self.sync_order();
+        }
     }
     pub fn replace(&mut self, tracks: Vec<TrackInfo>) {
         self.items = tracks;
@@ -72,7 +75,31 @@ impl Queue {
     pub fn jump(&mut self, index: usize) -> Option<usize> {
         (index < self.items.len()).then(|| {
             self.current = Some(index);
+            if self.shuffle {
+                self.sync_order();
+            }
             index
+        })
+    }
+
+    /// Preview the tracks `next` (manual skip) would reach, without advancing playback or
+    /// predicting a future reshuffle. Repeat-one is ignored: listing the current track as
+    /// "up next" is noise.
+    pub fn upcoming(&self, from: usize) -> impl Iterator<Item = &TrackInfo> {
+        let start = if self.shuffle {
+            self.order.iter().position(|&i| i == from)
+        } else {
+            Some(from)
+        };
+        (1..=2).map_while(move |offset| {
+            let pos = start?.checked_add(offset)?;
+            let index = match self.repeat {
+                _ if self.shuffle => *self.order.get(pos)?,
+                RepeatMode::All => pos.checked_rem(self.items.len())?,
+                _ => pos,
+            };
+            (index != from).then_some(())?;
+            self.items.get(index)
         })
     }
     /// Advance. `auto` = track finished naturally (RepeatMode::One replays). Manual next ignores One.
@@ -185,6 +212,30 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upcoming_ignores_repeat_one_and_never_lists_current() {
+        let mut q = q(4);
+        q.jump(1);
+        let titles = |q: &Queue| q.upcoming(1).map(|t| t.title.clone()).collect::<Vec<_>>();
+        q.repeat = RepeatMode::One;
+        assert_eq!(titles(&q), ["2", "3"]);
+        q.repeat = RepeatMode::All;
+        q.jump(3);
+        assert_eq!(
+            q.upcoming(3).map(|t| t.title.clone()).collect::<Vec<_>>(),
+            ["0", "1"]
+        );
+        let mut solo = super::tests::q(1);
+        solo.jump(0);
+        assert_eq!(solo.upcoming(0).count(), 0);
+        q.repeat = RepeatMode::One;
+        q.toggle_shuffle();
+        let cur = q.current.unwrap();
+        let next: Vec<_> = q.upcoming(cur).collect();
+        assert_eq!(next.len(), 2);
+        assert!(next.iter().all(|t| t.title != cur.to_string()));
+    }
 
     fn q(n: usize) -> Queue {
         let mut q = Queue::default();

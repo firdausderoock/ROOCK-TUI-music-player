@@ -22,7 +22,8 @@ pub struct Cli {
     /// Scan folders recursively.
     #[arg(short, long)]
     pub recursive: bool,
-    /// Theme: cyberpunk, matrix, dracula, sunset, monochrome, nord, gruvbox, catppuccin.
+    /// Theme: aura (default), cyberpunk, matrix, dracula, sunset, monochrome, nord, gruvbox,
+    /// gruvbox-light, catppuccin-mocha/-macchiato/-frappe/-latte (`catppuccin` = mocha).
     #[arg(short, long)]
     pub theme: Option<String>,
     /// Initial visualizer.

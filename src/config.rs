@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{ArtMode, RepeatMode, VisMode};
 
+/// Theme names in `t` cycle order (UI_SPEC §7.1). Aliases are accepted but not cycled.
 pub const THEMES: &[&str] = &[
+    "aura",
     "cyberpunk",
     "matrix",
     "dracula",
@@ -14,8 +16,21 @@ pub const THEMES: &[&str] = &[
     "monochrome",
     "nord",
     "gruvbox",
-    "catppuccin",
+    "gruvbox-light",
+    "catppuccin-mocha",
+    "catppuccin-macchiato",
+    "catppuccin-frappe",
+    "catppuccin-latte",
 ];
+
+/// Canonical theme name for `name` (case-insensitive; `catppuccin` → mocha), if known.
+pub fn resolve_theme(name: &str) -> Option<&'static str> {
+    let n = name.to_ascii_lowercase();
+    if n == "catppuccin" {
+        return Some("catppuccin-mocha");
+    }
+    THEMES.iter().copied().find(|t| *t == n)
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -44,8 +59,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: "cyberpunk".into(),
-            visualizer: VisMode::Spectrum,
+            theme: "aura".into(),
+            visualizer: VisMode::Orbit,
             volume: 70,
             muted: false,
             fps: 30,
@@ -76,9 +91,12 @@ impl Config {
     pub fn sanitize(&mut self) -> Vec<String> {
         let d = Config::default();
         let mut w = Vec::new();
-        if !THEMES.contains(&self.theme.as_str()) {
-            w.push(format!("unknown theme '{}', using {}", self.theme, d.theme));
-            self.theme = d.theme.clone();
+        match resolve_theme(&self.theme) {
+            Some(t) => self.theme = t.into(),
+            None => {
+                w.push(format!("unknown theme '{}', using {}", self.theme, d.theme));
+                self.theme = d.theme.clone();
+            }
         }
         if self.volume > 100 {
             w.push("volume > 100, clamped".into());
@@ -162,9 +180,14 @@ mod tests {
         let (c, w) = Config::load_from(&p);
         assert_eq!(
             (c.theme.as_str(), c.volume, c.fps, c.fft_size),
-            ("cyberpunk", 100, 60, 4096)
+            ("aura", 100, 60, 4096)
         );
         assert_eq!(w.len(), 4);
+
+        // Old configs saved `catppuccin`: loads silently as mocha.
+        std::fs::write(&p, "theme='catppuccin'\n").unwrap();
+        let (c, w) = Config::load_from(&p);
+        assert_eq!((c.theme.as_str(), w.len()), ("catppuccin-mocha", 0));
 
         std::fs::write(&p, "not toml [[[").unwrap();
         let c = Config::load_from(&p).0;

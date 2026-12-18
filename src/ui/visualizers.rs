@@ -8,32 +8,107 @@ use super::theme::Theme;
 use super::widgets::level;
 use crate::types::{VisMode, VisualizerSnapshot};
 
-const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+// Full cells are ▇, not █: the 1/8 gap gives the segmented look (UI_SPEC §4.5).
+const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '▇'];
 
+/// `axis`: allow the spectrum frequency axis (compact layout turns it off).
 pub fn render(
     buf: &mut Buffer,
     area: Rect,
     vis: &VisualizerSnapshot,
     mode: VisMode,
     theme: &Theme,
+    axis: bool,
 ) {
     let area = area.intersection(*buf.area());
     if area.is_empty() {
         return;
     }
     match mode {
+        VisMode::Orbit => orbit(buf, area, vis, theme),
         VisMode::Mirror => mirror(buf, area, vis, theme),
         VisMode::Waveform => waveform(buf, area, vis, theme),
         VisMode::Oscilloscope => oscilloscope(buf, area, vis, theme),
         VisMode::Circular => circular(buf, area, vis, theme),
         VisMode::Waterfall => waterfall(buf, area, vis, theme),
-        VisMode::Spectrum => spectrum(buf, area, vis, theme),
+        VisMode::Spectrum => spectrum(buf, area, vis, theme, axis),
     }
 }
 
 fn put(buf: &mut Buffer, x: u16, y: u16, ch: char, fg: Color) {
     if let Some(c) = buf.cell_mut((x, y)) {
         c.set_char(ch).set_fg(fg);
+    }
+}
+
+/// Orbit study 01: rotate a three-lobed centreline, then tilt the entire tube.
+fn orbit(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Theme) {
+    use std::f32::consts::TAU;
+    const RAMP: &[u8] = b".:~+*=ox%#@";
+    let area = super::widgets::centered(area, 240, 120);
+    let (w, h) = (area.width as usize, area.height as usize);
+    let scale = (w as f32 / 2.3).min(h as f32 * 0.88);
+    let t = vis.orbit_seconds as f32;
+    let (b, a) = (0.77 + 0.18 * (t * 0.4).sin()).sin_cos();
+    let peak = |bands: &[f32]| bands.iter().copied().map(level).fold(0., f32::max);
+    let third = vis.bands.len() / 3;
+    let energy = level((vis.rms_left + vis.rms_right) * 2.);
+    let bass = peak(&vis.bands[..third]) * energy;
+    let treble = peak(&vis.bands[2 * third..]) * energy;
+    let tube = 0.31 + 0.04 * bass;
+    let mut depth = vec![(f32::NEG_INFINITY, 0u8); w * h];
+    // Sample densely enough to cover cell centres. Reuse the cross section for every longitude.
+    let steps = (scale * 14.).clamp(96., 960.) as usize;
+    let slices = (scale * 5.).clamp(32., 360.) as usize;
+    let ring: Vec<_> = (0..slices)
+        .map(|j| (TAU * j as f32 / slices as f32).sin_cos())
+        .collect();
+    for i in 0..steps {
+        let u = TAU * i as f32 / steps as f32;
+        let (s, c) = (u + 0.19 * t).sin_cos();
+        let (wave, lobe) = (3. * u).sin_cos();
+        let m = 0.67 + 0.12 * lobe;
+        let d = (0.29 + 0.07 * bass) * wave;
+        for &(p, q) in &ring {
+            let r = m + tube * q;
+            let (y, z) = (r * s, d + tube * p);
+            // Terminal cells are roughly twice as tall as they are wide.
+            let x = (w as f32 * 0.5 + r * c * scale).floor() as usize;
+            let row = (h as f32 * 0.5 + (y * a - z * b) * scale * 0.5).floor() as usize;
+            if x >= w || row >= h {
+                continue;
+            }
+            let cell = &mut depth[row * w + x];
+            let z = y * b + z * a;
+            if z <= cell.0 {
+                continue;
+            }
+            let (ny, nz) = (s * q * a - p * b, s * q * b + p * a);
+            let light = (-0.48 * c * q - 0.67 * ny + 0.53 * nz).max(0.);
+            let shade = 0.19 + (0.75 + 0.22 * treble) * light + 0.12 * nz + 0.06 * energy;
+            *cell = (z, (shade.clamp(0.18, 1.) * 10.).round() as u8);
+        }
+    }
+    for (i, (_, shade)) in depth.into_iter().enumerate() {
+        if shade == 0 {
+            continue;
+        }
+        let color = match (theme.bg, theme.accent) {
+            (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
+                let mix =
+                    |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * shade as f32 / 10.) as u8;
+                Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
+            }
+            _ if shade < 5 => theme.dim,
+            _ => theme.accent,
+        };
+        put(
+            buf,
+            area.x + (i % w) as u16,
+            area.y + (i / w) as u16,
+            RAMP[shade as usize] as char,
+            color,
+        );
     }
 }
 
@@ -96,7 +171,7 @@ fn bars_up(buf: &mut Buffer, area: Rect, bars: &[Bar], theme: &Theme) {
                 } else if r == 0 {
                     put(buf, x, y, '▁', theme.dim);
                 } else if peak_row == Some(r) {
-                    put(buf, x, y, '▔', theme.accent2);
+                    put(buf, x, y, '▔', theme.peak);
                 }
             }
         }
@@ -109,8 +184,8 @@ fn baseline(buf: &mut Buffer, area: Rect, y: u16, theme: &Theme) {
     }
 }
 
-pub fn spectrum(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Theme) {
-    let axis = area.height >= 4;
+pub fn spectrum(buf: &mut Buffer, area: Rect, vis: &VisualizerSnapshot, theme: &Theme, axis: bool) {
+    let axis = axis && area.height >= 4;
     let bars_area = Rect {
         height: area.height - axis as u16,
         ..area
@@ -216,7 +291,7 @@ pub fn mirror<'a>(buf: &mut Buffer, area: Rect, vis: &'a VisualizerSnapshot, the
                 let ch = match halves.saturating_sub(r * 2) {
                     0 => continue,
                     1 => '▀',
-                    _ => '█',
+                    _ => '▇',
                 };
                 put(
                     buf,
@@ -451,13 +526,56 @@ mod tests {
     }
 
     #[test]
+    fn orbit_tracks_pcm_energy_frequency_and_motion() {
+        use crate::dsp::{Analyzer, DspConfig, analyzer::tests::stereo_sine};
+        let draw = |snap: &VisualizerSnapshot| {
+            let area = Rect::new(0, 0, 56, 26);
+            let mut buf = Buffer::empty(area);
+            render(
+                &mut buf,
+                area,
+                snap,
+                VisMode::Orbit,
+                &Theme::by_name("aura"),
+                true,
+            );
+            text(&buf)
+        };
+        let mut dsp = Analyzer::new(&DspConfig::default(), 48_000);
+        dsp.push(&[0.; 8192]);
+        let still = draw(dsp.analyze(true));
+        assert!(still.contains('@') && still.contains('~'));
+        assert_eq!(draw(dsp.analyze(true)), still);
+        dsp.push(&stereo_sine(48_000, 4096, 90., 90., 0));
+        let bass = draw(dsp.analyze(true));
+        assert_ne!(bass, still);
+        dsp.reset();
+        dsp.push(&stereo_sine(48_000, 4096, 6000., 6000., 0));
+        let bright = draw(dsp.analyze(true));
+        assert_ne!(bass, bright);
+        for _ in 0..30 {
+            dsp.push(&stereo_sine(48_000, 1600, 6000., 6000., 0));
+            dsp.analyze(true);
+        }
+        let moving = draw(dsp.snapshot());
+        for _ in 0..30 {
+            dsp.push(&stereo_sine(48_000, 1600, 6000., 6000., 0));
+            dsp.analyze(true);
+        }
+        assert_ne!(moving, draw(dsp.snapshot()));
+        dsp.push(&[0.; 8192]);
+        let quiet = draw(dsp.analyze(true));
+        assert_eq!(quiet, draw(dsp.analyze(true)));
+    }
+
+    #[test]
     fn all_modes_any_size() {
         for (w, h) in [(0, 0), (1, 1), (2, 1), (3, 5), (40, 10), (250, 60)] {
             for n in [0, 1, 7, 64, 300] {
                 for m in VisMode::ALL {
                     let area = Rect::new(0, 0, w, h);
                     let mut buf = Buffer::empty(area);
-                    render(&mut buf, area, &snap(n), m, &Theme::by_name("nord"));
+                    render(&mut buf, area, &snap(n), m, &Theme::by_name("nord"), true);
                 }
             }
         }
@@ -504,7 +622,7 @@ mod tests {
         let mut buf = Buffer::empty(area);
         mirror(&mut buf, area, &v, &Theme::by_name("nord"));
         let row = |y: u16| (0..40).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        assert!(row(0).contains('█'));
+        assert!(row(0).contains('▇'));
         assert!(row(9).trim().is_empty(), "{}", row(9));
     }
 
@@ -512,21 +630,24 @@ mod tests {
     fn spectrum_bars_and_axis() {
         let area = Rect::new(0, 0, 80, 10);
         let mut buf = Buffer::empty(area);
-        spectrum(&mut buf, area, &snap(64), &Theme::by_name("cyberpunk"));
+        let th = Theme::by_name("cyberpunk");
+        spectrum(&mut buf, area, &snap(64), &th, true);
         let t = text(&buf);
         assert!(
-            t.contains('█') && t.contains("20Hz") && t.contains("1kHz"),
+            t.contains('▇') && !t.contains('█') && t.contains("20Hz") && t.contains("1kHz"),
             "{t}"
         );
+        // Peak caps use the `peak` role.
+        let cap = buf.content().iter().find(|c| c.symbol() == "▔");
+        assert!(cap.is_none_or(|c| c.fg == th.peak));
+        // No axis when the caller turns it off (compact).
+        let mut buf = Buffer::empty(area);
+        spectrum(&mut buf, area, &snap(64), &th, false);
+        assert!(!text(&buf).contains("20Hz"));
         // Silence: flat baseline, no bars.
         let mut buf = Buffer::empty(area);
-        spectrum(
-            &mut buf,
-            area,
-            &VisualizerSnapshot::default(),
-            &Theme::by_name("cyberpunk"),
-        );
+        spectrum(&mut buf, area, &VisualizerSnapshot::default(), &th, true);
         let t = text(&buf);
-        assert!(t.contains('▁') && !t.contains('█'));
+        assert!(t.contains('▁') && !t.contains('▇'));
     }
 }

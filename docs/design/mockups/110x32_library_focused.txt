@@ -1,0 +1,32 @@
+╭─ ◈ R O O C K ─ Your music. Your terminal. Your rules. ──────────── ▶ PLAYING / ⇄ SHUF / ↻ OFF ─ ● OFFLINE ─╮
+│  LIBRARY                                                                       NOW PLAYING                 │
+│   All tracks          248   Folders                6         :-:  :-:                                      │
+│ ▸ Albums               16   Favorites             14     .:. .++..++. .:.      ♥ Midnight City             │
+│   Artists              17   Recent                30     :-++:.%--%.:++-:      M83                         │
+│   Genres                9   Playlists              3        :*@.@@.@*:         Hurry Up, We're Dreaming (… │
+│  FILESYSTEM                                            .-=+#%@@@●@@@@%#+=-.                                │
+│   Open file or folder                            [O]        :*@.@@.@*:         FLAC · 44.1 kHz · 16-bit    │
+│ ────────────────────────────────────────────────────     :-++:.%--%.:++-:      stereo · 1411 kbps          │
+│  LIBRARY › Albums · 16                      by Title     .:. .++..++. .:.                                  │
+│   Dead Cities, Red Seas & Lost Ghosts — M83 (200… 10         :-:  :-:                                      │
+│   Hurry Up, We're Dreaming — M83 (2011)           22                                                       │
+│   Junk — M83 (2016)                               15                                                       │
+│   Mezzanine — Massive Attack (1998)               11  ──────────────────────────────────────────────────── │
+│   Untrue — Burial (2007)                          13   SPECTRUM / FFT 4096                          ● LIVE │
+│   Black Sands — Bonobo (2010)                     12    ▔                                                  │
+│   For Ever — Jungle (2018)                        13    ▇                                                  │
+│   Visions — Grimes (2012)                         13    ▇ ▔   ▔                                            │
+│   Random Access Memories — Daft Punk (2013)       13  ▅ ▇ ▃ ▃ ▅   ▁   ▔     ▔                              │
+│   In Rainbows — Radiohead (2007)                  10  ▇ ▇ ▇ ▇ ▇ ▔ ▇   ▁ ▁ ▔ ▆   ▔                          │
+│   Cross — Justice (2007)                          12  ▇ ▇ ▇ ▇ ▇ ▄ ▇ ▁ ▇ ▇ ▆ ▇ ▂ ▄ ▔                        │
+│   OutRun — Kavinsky (2013)                        13  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▃ ▔ ▔                    │
+│   xx — The xx (2009)                              11  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▆ ▆ ▔ ▃ ▔ ▔ ▔ ▔ ▔   ▔  │
+│   Ágætis byrjun — Sigur Rós (1999)                10  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▅ ▆ ▆ ▃ ▅ ▁ ▃  │
+│   Bloom — RÜFÜS DU SOL (2016)                     12  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇  │
+│   Music Has the Right to Children — Boards of Ca… 17  20Hz       100    250      1kHz   2.5k  5k     20kHz │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 01:42 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●────────────────────────────────────────────────────── 04:03 │
+│ VOL 70%                                          ⏮   ⏸   ⏭                                        12 / 248 │
+├────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ › Restored queue (248 tracks)                                                                              │
+╰─ [O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit [V] Visualizer ──────────────────────────╯

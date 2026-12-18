@@ -4,111 +4,53 @@
 
 > Your music. Your terminal. Your rules.
 
-`roock` is an offline music player that runs entirely inside your terminal: built-in file browser, native audio
-output, colored ASCII/Unicode cover art, a SQLite music library with playlists, and audio-reactive visualizers
-driven by the PCM that is actually playing. No browser, no GUI window, no ffmpeg/CAVA/Python/Node at runtime,
-no account, no network.
+`roock` is an offline music player that runs entirely inside your terminal: internal file browser, native audio
+output and audio-reactive ASCII/Unicode visualizers driven by the actual playback PCM.
+No browser, no GUI window, no ffmpeg/CAVA/Python/Node at runtime.
 
-```text
- R O O C K   Your music. Your terminal. Your rules.                        ▶ PLAYING  ⇄ SHUF  ↻ OFF  VOL 70%
-╭ QUEUE · 1 ───────────────────────────────╮╭ SPECTRUM ────────────────────────────────────────────── ● LIVE ╮
-│▶ Sine Test — deroock                00:02││                            ▃       ▃                           │
-│                                          ││                            █       █                           │
-│                                          ││                          ▅ █     ▆ █                           │
-│                                          ││▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ █ █ ▁ ▁ █ █ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ ▁ │
-│                                          ││20Hz          100     250   500     1kHz    2.5k  5k       20kHz│
-╰──────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────╯
-```
+## Preview
 
-<sub>A real capture (trimmed) of the release binary in a pseudo-terminal. Those two spikes are the test file's
-440 Hz and 1 kHz tones, landing where they should on the log axis.</sub>
+![Orbit listening view: song details on the left, audio-reactive 3D ASCII torus on the right](docs/preview/orbit.svg)
 
-## Fun facts
+| Library | Spectrum |
+|---|---|
+| ![Library console with sidebar, queue and transport (aura theme)](docs/preview/library.svg) | ![Spectrum visualizer focused (catppuccin-mocha theme)](docs/preview/spectrum.svg) |
+| **Fullscreen Orbit** | **Compact 50×15** |
+| ![Fullscreen Orbit (gruvbox theme)](docs/preview/fullscreen.svg) | ![Compact Orbit layout at 50 by 15 (nord theme)](docs/preview/compact.svg) |
 
-- **The name is a backronym.** ROOCK came first (from deroock), and *Rust Offline Orchestrated Console Kit* was
-  made to fit it afterwards.
-- **It's tuned to A4.** Every test fixture plays 440 Hz (concert A) in the left channel and 1 kHz in the right.
-  The codec tests decode each format in full and check that both tones come out at the right frequencies.
-- **The visualizer isn't faking it.** Many terminal visualizers animate random bars. ROOCK copies the samples
-  from the audio callback into a lock-free ring, and a separate thread runs a 4096-point FFT into 64
-  log-spaced bands. If the music is silent, so are the bars.
-- **It barely notices it's running.** About 2 % CPU and 27 MB of RAM while playing with the spectrum at 30 FPS,
-  and about 0.1 % CPU when paused.
-- **10,000 songs in under half a second.** Scanning, tagging and indexing a 10k-file folder into SQLite took
-  ≤ 0.47 s in the benchmark. The benchmark cheats a little: it uses 10k hard links to one file.
-- **Quitting takes 20 ms,** and your terminal is always handed back clean, even after a panic.
-- **One binary, two CPU architectures.** The macOS universal build packs native arm64 and x86_64 code (about
-  9 MB together) and doesn't need Rosetta.
-- **It never touches your music.** The library stores paths only; nothing ever writes to, renames or deletes
-  your audio files.
-- **About 9,600 lines of Rust** and 100+ automated tests, from the decoder to the screen.
+Rendered from the real UI code with demo tracks
+(`COLORTERM=truecolor cargo test --test readme_preview -- --ignored`).
 
-## Install
+## Install / build
 
 **macOS first** (Apple Silicon and Intel, macOS 11+). Linux and Windows support is planned for a later release;
 the code is portable but not yet tested there.
 
-### Option 1: with Cargo (recommended)
-
-You need [Rust](https://rustup.rs) (stable) and the Xcode Command Line Tools (`xcode-select --install`).
-
-```sh
-cargo install --locked --git https://github.com/firdausderoock/ROOCK-TUI-music-player
-roock ~/Music
-```
-
-This installs `roock` into `~/.cargo/bin`, which rustup adds to your `PATH`.
-
-### Option 2: build from source
+Download `roock-<version>-universal-apple-darwin.tar.gz` (runs natively on both Mac types), check it against
+its `.sha256`, unpack, then:
 
 ```sh
-git clone https://github.com/firdausderoock/ROOCK-TUI-music-player.git
-cd ROOCK-TUI-music-player
-cargo build --release --locked
-./target/release/roock ~/Music
-
-# optional: make it available everywhere
-sudo cp target/release/roock /usr/local/bin/
-```
-
-Packaging (maintainers): `scripts/package.sh` writes arm64, x86_64 and universal tarballs plus `.sha256` files
-to `dist/`.
-
-### Option 3: prebuilt binary
-
-When a release is published on the [Releases](https://github.com/firdausderoock/ROOCK-TUI-music-player/releases)
-page, download `roock-<version>-universal-apple-darwin.tar.gz` (it runs natively on both Mac types) and check it
-against its `.sha256`. Then:
-
-```sh
-tar xzf roock-*-universal-apple-darwin.tar.gz
-xattr -d com.apple.quarantine roock   # the binary is ad-hoc signed, not notarized
+xattr -d com.apple.quarantine roock   # binary is ad-hoc signed, not notarized
 ./roock
 ```
 
-### Uninstall
+From source (Rust stable, tested 1.100.1; Xcode Command Line Tools):
 
 ```sh
-cargo uninstall roock                 # or: sudo rm /usr/local/bin/roock
-rm -rf ~/Library/Application\ Support/dev.deroock.roock   # config, library database, log
+cargo build --release --locked
+./target/release/roock
+scripts/package.sh                # dist/: arm64, x86_64 and universal tarballs + sha256
 ```
 
-### Platform prerequisites
+Platform prerequisites:
 
 | Platform | Build needs | Runtime |
 |---|---|---|
-| macOS (ARM64, x86_64): supported | Xcode Command Line Tools | CoreAudio (built in) |
-| Linux: planned | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
-| Windows 10/11: planned | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
+| macOS (ARM64, x86_64) — supported | Xcode Command Line Tools | CoreAudio (built in) |
+| Linux — planned | `pkg-config`, ALSA headers (`libasound2-dev` / `alsa-lib-devel`) | ALSA (PulseAudio/PipeWire via their ALSA plugins) |
+| Windows 10/11 — planned | MSVC build tools | WASAPI; Windows Terminal or PowerShell with VT support |
 
-SQLite is compiled in (`rusqlite` `bundled`), so no system library is needed.
-
-### First run in 30 seconds
-
-1. Open Terminal (or iTerm2, WezTerm, Ghostty, Kitty or Alacritty). Truecolor terminals look best.
-2. Run `roock ~/Music`, or just `roock` and press `O` to browse.
-3. Press `Space` to play or pause, `n`/`p` to skip, `+`/`-` for volume, `v` for the next visualizer, `t` for the
-   next theme, `Tab` for the library and `?` for help. Press `q` to quit.
+SQLite is compiled in (`rusqlite` `bundled`); no system library needed.
 
 ## Usage
 
@@ -125,10 +67,11 @@ roock --list-devices                    # audio outputs
 roock --device "AirPods" song.flac      # pick an output for this run (name or part of it)
 ```
 
-Themes: `cyberpunk matrix dracula sunset monochrome nord gruvbox catppuccin`. Press `T` to cycle them live,
-start with `--theme <name>`, or set `theme = "nord"` in the config. More themes (aura, all four Catppuccin
-flavours, gruvbox-light) and a redesigned layout are in progress on `feature/aura-ui`.
-Visualizers: `spectrum waveform mirror circular oscilloscope waterfall`.
+Themes (cycle order for `T`): `aura` (default), `cyberpunk matrix dracula sunset monochrome nord gruvbox
+gruvbox-light catppuccin-mocha catppuccin-macchiato catppuccin-frappe catppuccin-latte`. `catppuccin` still loads
+as `catppuccin-mocha`. Colours downgrade to 256, 16 or none (`NO_COLOR`) to suit the terminal; light themes paint
+their own background.
+Visualizers (cycle order for `V`): `orbit` (default), `spectrum waveform mirror circular oscilloscope waterfall`.
 
 ## Controls
 
@@ -140,7 +83,7 @@ Visualizers: `spectrum waveform mirror circular oscilloscope waterfall`.
 | N / P | next / previous | + / − | volume |
 | M | mute | X | stop |
 | V | cycle visualizer | F | fullscreen visualizer |
-| T | cycle theme | C | cycle artwork style |
+| T | cycle theme | Esc | back to listening |
 | S | shuffle | R | repeat off / all / one |
 | D / Del | remove from queue | Ctrl+↑/↓ | move queue item |
 | B | favorite | / | search |
@@ -201,9 +144,10 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
   ```
 
   Actions: `quit play_pause stop next previous seek_back seek_forward seek_back_long seek_forward_long
-  volume_up volume_down mute visualizer fullscreen theme artwork shuffle repeat open remove move_up move_down
-  favorite search help`. Keys: a character, `space enter esc tab up down left right pageup pagedown home end
-  delete backspace f1…f12`, with optional `ctrl+ alt+ shift+`. Bad entries are logged and skipped.
+  volume_up volume_down mute visualizer fullscreen theme shuffle repeat open remove move_up move_down
+  favorite search help`. `artwork` is retired: old configs still load and the entry is ignored. Keys: a character,
+  `space enter esc tab up down left right pageup pagedown home end delete backspace f1…f12`, with optional
+  `ctrl+ alt+ shift+`. Bad entries are logged and skipped.
 - Log: `roock.log` in the platform data dir (never printed into the TUI).
 - ROOCK never modifies or deletes your music files; the library stores paths only.
 
@@ -243,10 +187,29 @@ The 10k benchmark uses hard links to one 2 s FLAC fixture, so tag reading is bes
 `scripts/package.sh [target...]` builds `dist/roock-<version>-<target>.tar.gz` plus a SHA-256 file. CI uploads
 per-platform binaries as workflow artifacts. Nothing is published automatically.
 
+## Listening view
+
+Normal launch opens Orbit: title, artist, album, format and next two tracks on the left; a shaded ASCII torus on
+the right. Orbit uses playback DSP data, freezes on pause, and quiets at silence. There is no cover art or
+thumbnail. `F` shows Orbit fullscreen. `V` and `--visualizer` still select the other visualizers. Tab opens the
+library, Shift+Tab or an arrow opens the queue, and Esc returns to listening. Old `visualizer` and `artwork` config
+values still load but do not replace Orbit.
+
 ## Screens
 
-Real captures of the release binary driven through a pseudo-terminal (`scripts/smoke_pty.py`, text only, colors
-stripped) are in [docs/captures/](docs/captures/).
+- **Listening (launch, Esc), 40x12 and larger:** the Listening view above.
+- **Console (Library, Queue or Visualizer focus):** one rounded frame. The header (brand, play state, shuffle,
+  repeat) sits in the top border and key hints in the bottom border. Hairline rules split the sections:
+  - **110x32 and wider (W ≥ 96):** a library sidebar (8 views and Open file or folder) above the queue, now
+    playing text, the visualizer, a 2-row transport (`VOL`, `⏮ ⏸ ⏭`, `12 / 248`) and a `›` status row.
+  - **80x20 to W 95:** the same without the sidebar. Tab shows the library list.
+  - **Below 80x20:** a compact stack: now-playing line, queue, visualizer and transport. Listening also falls
+    back to this below 40x12.
+- `F`: fullscreen visualizer.
+
+Design spec: [docs/design/UI_SPEC.md](docs/design/UI_SPEC.md). The PTY captures of the release binary in
+[docs/captures/](docs/captures/) (`scripts/smoke_pty.py`, text only, colors stripped) predate Orbit: they show
+the console layout (some with the retired cover art), not the Listening view.
 
 ## Development
 
@@ -261,6 +224,10 @@ cargo build --release --locked
 `tests/engine.rs` plays ~1.6 s at 5 % volume when an output device exists and skips otherwise. Headless CI proves
 compilation and decoding, not audible output.
 
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md). Lyrics (embedded, `.lrc`, optional LRCLIB lookup) are planned for v0.4.
+
 ## License
 
-Not chosen yet. Until a license is added, the code is visible but all rights are reserved by the author.
+Pending owner decision.

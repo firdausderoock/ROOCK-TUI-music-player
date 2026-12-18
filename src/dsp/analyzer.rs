@@ -186,6 +186,13 @@ impl Analyzer {
         if frames == 0 {
             return;
         }
+        // Count input time, not UI ticks: dropped frames and repeated snapshots don't affect speed.
+        if interleaved
+            .iter()
+            .any(|x| x.is_finite() && x.abs() > 0.0001)
+        {
+            self.snap.orbit_seconds += frames as f64 / f64::from(self.sample_rate);
+        }
         let skip = frames.saturating_sub(self.ring[0].buf.len());
         for f in interleaved.as_chunks::<2>().0.iter().skip(skip) {
             for (r, &x) in self.ring.iter_mut().zip(f) {
@@ -215,6 +222,7 @@ impl Analyzer {
             v.fill(0.0);
         }
         s.waterfall.clear();
+        s.orbit_seconds = 0.0;
         s.rms_left = 0.0;
         s.rms_right = 0.0;
         s.active = false;

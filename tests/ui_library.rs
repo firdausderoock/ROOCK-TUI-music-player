@@ -537,6 +537,8 @@ fn render_every_view_any_size() {
     let t = render_lib(&l, 60, 16);
     assert!(t.contains("▸ All tracks"), "{t}");
     assert!(t.contains("Albums"));
+    // No per-level hint row in the body: hints live in the bottom border (UI_SPEC §4.8).
+    assert!(!render_lib(&l, 37, 17).contains("Enter open"));
 }
 
 #[test]

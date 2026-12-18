@@ -1,0 +1,24 @@
+╭─ ◈ R O O C K ─────────────────────────────────── ▶ PLAYING / ⇄ SHUF / ↻ OFF ─╮
+│  QUEUE · 248                     :..:      NOW PLAYING                       │
+│   Oblivion — Grimes     4:11   := ## =:    ♥ Midnight City                   │
+│   Teardrop — Massive A… 5:29  .=#@●@@#=.   M83 · Hurry Up, We're Dreaming (… │
+│   Windowlicker — Aphex… 6:07   := ## =:    FLAC · 44.1 kHz · 16-bit          │
+│   Archangel — Burial    3:58     :..:      stereo · 1411 kbps                │
+│   Kiara — Bonobo        3:50                                                 │
+│   Strobe — deadmau5    10:37  ────────────────────────────────────────────── │
+│   Innerbloom — RÜFÜS D… 9:38   SPECTRUM / FFT 4096                    ● LIVE │
+│   Opus — Eric Prydz     9:03    ▔                                            │
+│   Gooey — Glass Animals 4:49    ▇                                            │
+│   Intro — The xx        2:07  ▂ ▇ ▔ ▔ ▔       ▔                              │
+│   Reunion — M83         3:55  ▇ ▇ ▇ ▇ ▇ ▔ ▅   ▂ ▂ ▔ ▔                        │
+│ ▶ Midnight City — M83   4:03  ▇ ▇ ▇ ▇ ▇ ▃ ▇ ▃ ▇ ▇ ▆ ▇   ▔                    │
+│   Wait — M83            5:43  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▅ ▅ ▔   ▔ ▔            │
+│   Nightcall — Kavinsky  4:19  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▅ ▆ ▂ ▅ ▁ ▂ ▁ ▔  │
+│   Genesis — Justice     3:54  ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇ ▇  │
+│   Svefn-g-englar — Si… 10:04  20Hz     100   250     1kHz  2.5k  5k    20kHz │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 01:42 ━━━━━━━━━━━━━━━━━━━━━━━━━━●───────────────────────────────────── 04:03 │
+│ VOL 70%                           ⏮   ⏸   ⏭                         12 / 248 │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ › Restored queue (248 tracks)                                                │
+╰─ [O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit ───────────╯

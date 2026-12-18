@@ -95,6 +95,7 @@ impl RepeatMode {
 #[serde(rename_all = "lowercase")]
 pub enum VisMode {
     #[default]
+    Orbit,
     Spectrum,
     Waveform,
     Mirror,
@@ -104,7 +105,8 @@ pub enum VisMode {
 }
 
 impl VisMode {
-    pub const ALL: [VisMode; 6] = [
+    pub const ALL: [VisMode; 7] = [
+        Self::Orbit,
         Self::Spectrum,
         Self::Waveform,
         Self::Mirror,
@@ -118,6 +120,7 @@ impl VisMode {
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::Orbit => "ORBIT",
             Self::Spectrum => "SPECTRUM",
             Self::Waveform => "STEREO WAVEFORM",
             Self::Mirror => "MIRRORED SPECTRUM",
@@ -232,6 +235,8 @@ pub struct VisualizerSnapshot {
     pub wave_right: Vec<f32>,
     /// Spectrogram history of `bands`, newest row first.
     pub waterfall: Vec<Vec<f32>>,
+    /// Playback clock for Orbit, advanced only by non-silent PCM.
+    pub orbit_seconds: f64,
     pub rms_left: f32,
     pub rms_right: f32,
     /// False when no fresh PCM arrived recently (paused/stopped/silence decay).

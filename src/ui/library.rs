@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -39,7 +40,7 @@ use crate::library::database::{Library, PlaylistRow, SortKey};
 use crate::library::playlist;
 use crate::types::TrackInfo;
 use crate::ui::theme::Theme;
-use crate::ui::widgets::{fit, fit_left, fmt_dur, width};
+use crate::ui::widgets::{fit, fit_left, fmt_dur, put, width};
 
 /// Max search results shown.
 pub const SEARCH_LIMIT: usize = 500;
@@ -247,6 +248,11 @@ impl LibraryBrowser {
     /// A prompt (name, path, confirm, picker) is open.
     pub fn is_prompting(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    /// Top level with no search or prompt (the sidebar grid can stand in for the list).
+    pub fn at_views(&self) -> bool {
+        self.level == Level::Views && self.search.is_none() && self.prompt.is_none()
     }
 
     /// e.g. `LIBRARY › Albums › ROOCK Fixtures`.
@@ -934,32 +940,6 @@ fn track_row(t: &TrackInfo, fav: bool, w: usize) -> String {
     format!("{mark}{cols} {dur}")
 }
 
-fn hint(lib: &LibraryBrowser) -> &'static str {
-    if lib.prompt.is_some() {
-        return "Enter confirm · Esc cancel";
-    }
-    if lib.is_typing() {
-        return "Enter keep results · Esc close";
-    }
-    if lib.search.is_some() {
-        return "Enter play · a/A queue · p playlist · / edit · Esc close";
-    }
-    match (lib.level, lib.view) {
-        (Level::Views, _) => "Enter open · / search · Tab switch panel",
-        (Level::Groups, LibraryView::Playlists) => {
-            "Enter open · n new · r rename · x delete · w save queue · e export · i import"
-        }
-        (Level::Groups, _) => "Enter open · Esc back",
-        (Level::Tracks, LibraryView::Playlists) => {
-            "Enter play · D remove · K/J move · w save queue · e export · Esc back"
-        }
-        (Level::Tracks, LibraryView::AllTracks) => {
-            "Enter play · a/A queue · p playlist · s sort · Esc back"
-        }
-        (Level::Tracks, _) => "Enter play · a/A queue · p playlist · Esc back",
-    }
-}
-
 fn empty_text(lib: &LibraryBrowser) -> &'static str {
     if lib.search.is_some() {
         return if lib.results_for.is_some() {
@@ -994,16 +974,22 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     if let Some(n) = count {
         title.push_str(&format!(" · {n}"));
     }
-    if lib.search.is_none() && lib.level == Level::Tracks && lib.view == LibraryView::AllTracks {
-        title.push_str(&format!(" · by {:?}", lib.sort));
-    }
-    let block = super::panel(
-        &fit(&title, area.width.saturating_sub(4) as usize),
+    let sort =
+        (lib.search.is_none() && lib.level == Level::Tracks && lib.view == LibraryView::AllTracks)
+            .then(|| format!("by {:?}", lib.sort));
+    super::section_label(
+        frame.buffer_mut(),
+        area,
+        &title,
+        sort.as_deref().map(|s| (s, theme.muted())),
         focused,
         theme,
     );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
     if inner.is_empty() {
         return;
     }
@@ -1046,8 +1032,6 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
             ),
             Span::styled(input, theme.fg(theme.fg)),
         ]));
-    } else if focused && inner.height >= 8 {
-        bottom.push(Line::styled(fit(hint(lib), w), theme.fg(theme.dim)));
     }
     let h = inner.height as usize;
     let top_n = top.len().min(h);
@@ -1122,10 +1106,10 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
             .map(|g| {
                 if lib.view == LibraryView::Folders {
                     let c = g.count.to_string();
-                    let l = fit_left(&g.label, w.saturating_sub(width(&c) + 1));
-                    row(&l, &c, w)
+                    let l = fit_left(&g.label, w.saturating_sub(width(&c) + 3));
+                    row(&format!("  {l}"), &c, w)
                 } else {
-                    row(&g.label, &g.count.to_string(), w)
+                    row(&format!("  {}", g.label), &g.count.to_string(), w)
                 }
             })
             .collect(),
@@ -1148,8 +1132,6 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
         for (i, r) in rows.into_iter().enumerate().skip(off).take(list_h) {
             let style = if i == cursor && focused {
                 theme.highlight()
-            } else if i == cursor {
-                theme.fg(theme.fg).add_modifier(Modifier::UNDERLINED)
             } else {
                 theme.fg(theme.fg)
             };
@@ -1169,4 +1151,63 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
         }
     }
     frame.render_widget(Paragraph::new(lines), list);
+}
+
+/// Sidebar (§2.3, §4.3): ` LIBRARY ` label, the 8 views in a 2×4 column-major grid with
+/// counts, ` FILESYSTEM ` + `Open file or folder [O]`, then a rule. `focused` = the library
+/// is focused at the Views level, so the cursor lives here. VIEWS order is column-major, so
+/// the existing linear ↑↓ already wraps between the two columns.
+pub fn sidebar(buf: &mut Buffer, area: Rect, lib: &LibraryBrowser, theme: &Theme, focused: bool) {
+    if area.height < 8 || area.width < 4 {
+        return;
+    }
+    let l = area.width;
+    let row1 = |i: u16| Rect {
+        y: area.y + i,
+        height: 1,
+        ..area
+    };
+    super::section_label(buf, row1(0), "LIBRARY", None, focused, theme);
+    let half = l / 2;
+    for (i, (v, n)) in VIEWS.iter().zip(lib.counts).enumerate() {
+        let (x, w) = if i < 4 {
+            (area.x, half.saturating_sub(1))
+        } else {
+            (area.x + half, l - half)
+        };
+        let cell = Rect::new(x, area.y + 1 + (i % 4) as u16, w, 1);
+        let active = *v == lib.view;
+        let n = n.to_string();
+        let text = fit(
+            &format!("{}{}", if active { "▸ " } else { "  " }, v.label()),
+            (w as usize).saturating_sub(width(&n) + 1),
+        );
+        let (ts, cs) = if focused && i == lib.cursor {
+            buf.set_style(cell, theme.highlight());
+            (theme.highlight(), theme.highlight())
+        } else if active {
+            (theme.bold(theme.accent), theme.muted())
+        } else {
+            (theme.fg(theme.fg), theme.muted())
+        };
+        put(buf, x, cell.y, &text, w as usize, ts);
+        let nw = width(&n) as u16;
+        if nw < w {
+            put(buf, cell.right() - nw, cell.y, &n, nw as usize, cs);
+        }
+    }
+    super::section_label(buf, row1(5), "FILESYSTEM", None, false, theme);
+    let y = area.y + 6;
+    put(
+        buf,
+        area.x,
+        y,
+        &fit("  Open file or folder", (l as usize).saturating_sub(4)),
+        l as usize,
+        theme.fg(theme.fg),
+    );
+    if l >= 4 {
+        put(buf, area.right() - 3, y, "[O]", 3, theme.bold(theme.accent));
+    }
+    super::widgets::hline(buf, area.x, area.y + 7, l, "─", theme.fg(theme.rule));
 }

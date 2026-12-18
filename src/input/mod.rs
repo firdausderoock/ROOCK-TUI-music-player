@@ -40,6 +40,4 @@ pub enum Action {
     FocusNext,
     FocusPrev,
     ToggleHelp,
-    /// Cycle cover art style (half-block, ASCII, Braille, blocks, mono, off).
-    CycleArtwork,
 }

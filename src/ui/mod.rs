@@ -10,25 +10,30 @@ pub mod artwork;
 pub mod file_browser;
 pub mod help;
 pub mod library;
+mod listening;
 pub mod theme;
 pub mod visualizers;
 pub mod widgets;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::app::{App, Panel};
-use crate::types::{ArtMode, PlayState, RepeatMode, TrackInfo};
+use crate::types::{PlayState, RepeatMode, TrackInfo, VisMode};
 use theme::Theme;
-use widgets::{fit, fmt_dur, width};
+use widgets::{fit, fmt_dur, hline, put, split_at_sep, width};
 
 pub const MIN_W: u16 = 20;
 pub const MIN_H: u16 = 5;
 pub const FULL_W: u16 = 80;
 pub const FULL_H: u16 = 20;
+/// Sidebar from this width (and body ≥ 20 rows); left column 37 instead of 28.
+const WIDE_W: u16 = 96;
+const SIDEBAR_H: u16 = 8;
 
 const LOGO_BIG: [&str; 5] = [
     "██████   ██████   ██████   ██████ ██   ██",
@@ -38,13 +43,6 @@ const LOGO_BIG: [&str; 5] = [
     "██   ██  ██████   ██████   ██████ ██   ██",
 ];
 const LOGO_SMALL: [&str; 3] = ["╦═╗╔═╗╔═╗╔═╗╦╔═", "╠╦╝║ ║║ ║║  ╠╩╗", "╩╚═╚═╝╚═╝╚═╝╩ ╩"];
-const VINYL: [&str; 5] = [
-    "  ▄▄███▄▄  ",
-    " ██▀   ▀██ ",
-    "██   ●   ██",
-    " ██▄   ▄██ ",
-    "  ▀▀███▀▀  ",
-];
 // Last entries drop first on narrow terminals.
 const HINTS: [(&str, &str); 7] = [
     ("O", "Open"),
@@ -71,6 +69,7 @@ pub fn draw_with_theme(frame: &mut Frame, app: &App, theme: &Theme) {
     if area.is_empty() {
         return;
     }
+    // First draw call in every mode: light themes must never show the terminal's own bg.
     frame.render_widget(Block::new().style(theme.base()), area);
     if area.width < MIN_W || area.height < MIN_H {
         frame.render_widget(
@@ -82,7 +81,9 @@ pub fn draw_with_theme(frame: &mut Frame, app: &App, theme: &Theme) {
         return;
     }
     if app.fullscreen {
-        draw_fullscreen(frame, area, app, theme);
+        draw_fullscreen(frame.buffer_mut(), area, app, theme);
+    } else if app.focus == Panel::Listening && area.width >= 40 && area.height >= 12 {
+        listening::draw(frame, area, app, theme);
     } else if area.width >= FULL_W && area.height >= FULL_H {
         draw_full(frame, area, app, theme);
     } else {
@@ -92,27 +93,15 @@ pub fn draw_with_theme(frame: &mut Frame, app: &App, theme: &Theme) {
         file_browser::render(frame, area, b, theme);
     }
     if app.show_help {
-        help::render(frame, area, theme);
+        help::render(frame, area, app, theme);
     }
-}
-
-fn panel(title: &str, focused: bool, theme: &Theme) -> Block<'static> {
-    let c = if focused { theme.accent } else { theme.border };
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(theme.fg(c))
-        .title(Span::styled(
-            format!(" {title} "),
-            theme
-                .fg(if focused { theme.accent } else { theme.accent2 })
-                .add_modifier(Modifier::BOLD),
-        ))
 }
 
 fn track(app: &App) -> Option<&TrackInfo> {
     app.now_playing
         .as_ref()
         .or_else(|| app.queue.current_track())
+        .or_else(|| app.queue.items.get(app.queue_cursor))
 }
 
 fn duration(app: &App) -> Option<std::time::Duration> {
@@ -130,16 +119,66 @@ fn state_icon(app: &App) -> &'static str {
     }
 }
 
-fn volume_text(app: &App) -> String {
-    if app.config.muted {
-        "MUTE".into()
+/// Write styled segments left to right from `x`; returns the x after the last one.
+fn segs(buf: &mut Buffer, mut x: u16, y: u16, parts: &[(&str, Style)]) -> u16 {
+    for (s, st) in parts {
+        x += put(buf, x, y, s, usize::MAX, *st);
+    }
+    x
+}
+
+fn segs_w(parts: &[(&str, Style)]) -> usize {
+    parts.iter().map(|(s, _)| width(s)).sum()
+}
+
+/// ` LABEL ` at (x, y): a highlight chip when focused, else dim. `right` is right-aligned.
+pub(crate) fn section_label(
+    buf: &mut Buffer,
+    r: Rect,
+    label: &str,
+    right: Option<(&str, Style)>,
+    focused: bool,
+    theme: &Theme,
+) {
+    let w = r.width as usize;
+    let rw = right.map_or(0, |(s, _)| width(s) + 1);
+    let style = if focused {
+        theme.highlight()
     } else {
-        format!("VOL {}%", app.config.volume.min(100))
+        theme.muted()
+    };
+    let chip = format!(" {} ", fit(label, w.saturating_sub(rw + 2)));
+    put(buf, r.x, r.y, &chip, w, style);
+    if let Some((s, st)) = right {
+        let sw = width(s) as u16;
+        if sw < r.width {
+            put(buf, r.right() - sw, r.y, s, sw as usize, st);
+        }
     }
 }
 
-fn header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let w = area.width as usize;
+/// Outer frame sides, plus full-width `├─┤` rules at `rules` rows. Rows 0 and H−1 are drawn by
+/// `header` and `footer`.
+fn outer_frame(buf: &mut Buffer, a: Rect, rules: &[u16], theme: &Theme) {
+    let st = theme.fg(theme.rule);
+    let (r, b) = (a.right() - 1, a.bottom() - 1);
+    for y in a.y + 1..b {
+        put(buf, a.x, y, "│", 1, st);
+        put(buf, r, y, "│", 1, st);
+    }
+    for &y in rules {
+        put(buf, a.x, y, "├", 1, st);
+        hline(buf, a.x + 1, y, a.width - 2, "─", st);
+        put(buf, r, y, "┤", 1, st);
+    }
+}
+
+/// `╭─ ◈ R O O C K ─ tagline ──── ▶ PLAYING / ⇄ SHUF / ↻ OFF ─ ● OFFLINE ─╮` (§4.1).
+fn header(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
+    let rule = theme.fg(theme.rule);
+    hline(buf, a.x, a.y, a.width, "─", rule);
+    put(buf, a.x, a.y, "╭", 1, rule);
+    put(buf, a.right() - 1, a.y, "╮", 1, rule);
     let state = match app.play_state {
         PlayState::Playing => "▶ PLAYING",
         PlayState::Paused => "❚❚ PAUSED",
@@ -150,193 +189,368 @@ fn header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         RepeatMode::All => "↻ ALL",
         RepeatMode::One => "↻ ONE",
     };
-    let mut badges: Vec<(String, ratatui::style::Style)> = Vec::new();
-    if !app.audio_ok {
-        badges.push((
-            "⚠ NO AUDIO".into(),
-            theme.fg(theme.warning).add_modifier(Modifier::BOLD),
-        ));
-    }
-    badges.push((volume_text(app), theme.fg(theme.fg)));
-    let on = |b: bool| theme.fg(if b { theme.accent2 } else { theme.dim });
-    badges.push((repeat.into(), on(app.queue.repeat != RepeatMode::Off)));
-    badges.push(("⇄ SHUF".into(), on(app.queue.shuffle)));
-    badges.push((state.into(), theme.fg(theme.accent)));
-    let brand = " R O O C K ";
-    let tagline = format!("  {}", crate::TAGLINE);
-    // Drop low-priority badges (end of list) until brand + badges fit.
-    let badge_w = |b: &[(String, _)]| b.iter().map(|(s, _)| width(s) + 2).sum::<usize>();
-    while !badges.is_empty() && width(brand) + badge_w(&badges) > w {
-        badges.pop();
-    }
-    let show_tag = width(brand) + width(&tagline) + badge_w(&badges) < w;
-    let mut left = vec![Span::styled(
-        brand,
-        theme.fg(theme.accent).add_modifier(Modifier::BOLD),
-    )];
-    if show_tag {
-        left.push(Span::styled(tagline, theme.fg(theme.dim)));
-    }
-    frame.render_widget(Paragraph::new(Line::from(left)), area);
-    let right: Vec<Span> = badges
-        .into_iter()
-        .rev()
-        .flat_map(|(s, st)| [Span::styled(s, st), Span::raw("  ")])
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(right).right_aligned()), area);
-}
-
-fn draw_full(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let extra = status_text(app).is_some() as u16;
-    let [head, body, foot] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(4 + extra),
-    ])
-    .areas(area);
-    header(frame, head, app, theme);
-    let lib = app.focus == Panel::Library;
-    let [left, right] = Layout::horizontal([
-        // Empty queue: widen the panel so the big welcome logo fits at 80 columns.
-        // Library focused: wider so its title/artist/album columns fit.
-        Constraint::Percentage(if lib {
-            50
-        } else if app.queue.items.is_empty() {
-            56
+    let on = |b: bool| {
+        if b {
+            theme.fg(theme.accent2)
         } else {
-            40
-        }),
-        Constraint::Fill(1),
-    ])
-    .areas(body);
-    if lib {
-        library::render(frame, left, &app.library, theme, true);
-    } else {
-        let qblock = panel(
-            &format!("QUEUE · {}", app.queue.items.len()),
-            app.focus == Panel::Queue,
-            theme,
-        );
-        let qi = qblock.inner(left);
-        frame.render_widget(qblock, left);
-        if app.queue.items.is_empty() {
-            welcome(frame, qi, theme);
+            theme.muted()
+        }
+    };
+    let (sp, sep) = ((" ", Style::new()), (" / ", theme.muted()));
+    let tag = format!(" {} ", crate::TAGLINE);
+    // `drop` = how many optional parts are gone, in order: OFFLINE, tagline, repeat, shuffle;
+    // 5 = also the unspaced brand. The play state and NO AUDIO never drop.
+    for drop in 0..=5 {
+        let brand = if drop < 5 {
+            " ◈ R O O C K "
         } else {
-            queue_list(frame, qi, app, theme);
+            " ◈ ROOCK "
+        };
+        let mut left = vec![(brand, theme.bold(theme.accent))];
+        if drop < 2 {
+            left.extend([("─", rule), (tag.as_str(), theme.muted())]);
+        }
+        let mut right = vec![sp, (state, theme.bold(theme.accent))];
+        if drop < 4 {
+            right.extend([sep, ("⇄ SHUF", on(app.queue.shuffle))]);
+        }
+        if drop < 3 {
+            right.extend([sep, (repeat, on(app.queue.repeat != RepeatMode::Off))]);
+        }
+        right.push(sp);
+        if !app.audio_ok {
+            right.extend([
+                ("─", rule),
+                sp,
+                ("⚠ NO AUDIO", theme.bold(theme.warning)),
+                sp,
+            ]);
+        } else if drop < 1 {
+            right.extend([
+                ("─", rule),
+                sp,
+                ("●", theme.fg(theme.accent2)),
+                (" OFFLINE", theme.muted()),
+                sp,
+            ]);
+        }
+        let (lw, rw) = (segs_w(&left), segs_w(&right));
+        if 2 + lw + 1 + rw + 2 <= a.width as usize || drop == 5 {
+            segs(buf, a.x + 2, a.y, &left);
+            let rx = (a.right() - 2).saturating_sub(rw as u16).max(a.x + 1);
+            segs(buf, rx, a.y, &right);
+            return;
         }
     }
-    // Taller Now Playing panel gives the cover more rows when the body has room.
-    let np_h = if cover(app).is_some() && body.height >= 24 {
-        11
-    } else {
-        7
-    };
-    let [np, vis] = Layout::vertical([Constraint::Length(np_h), Constraint::Fill(1)]).areas(right);
-    let nb = panel("NOW PLAYING", false, theme);
-    let ni = nb.inner(np);
-    frame.render_widget(nb, np);
-    now_playing(frame, ni, app, theme);
-    let live = if app.vis.active { " ● LIVE " } else { "" };
-    let vb = panel(app.vis_mode.label(), app.focus == Panel::Visualizer, theme)
-        .title_top(Line::styled(live, theme.fg(theme.accent2)).right_aligned());
-    let vi = vb.inner(vis);
-    frame.render_widget(vb, vis);
-    visualizers::render(frame.buffer_mut(), vi, &app.vis, app.vis_mode, theme);
-    let fb = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(theme.fg(theme.border));
-    let fi = fb.inner(foot);
-    frame.render_widget(fb, foot);
-    let mut lines = Vec::new();
-    if let Some(s) = status_text(app) {
-        lines.push(Line::styled(
-            fit(&s, fi.width as usize),
-            theme.fg(theme.accent2),
-        ));
-    }
-    lines.push(progress_line(app, theme, fi.width as usize));
-    lines.push(hints_line(theme, fi.width as usize));
-    frame.render_widget(Paragraph::new(lines), fi);
 }
 
-fn draw_compact(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+/// `╰─ [O] Open [SPACE] Play … ──╯` (§4.8): hints drop from the end until they fit.
+fn footer(buf: &mut Buffer, a: Rect, theme: &Theme) {
+    let (y, rule) = (a.bottom() - 1, theme.fg(theme.rule));
+    hline(buf, a.x, y, a.width, "─", rule);
+    put(buf, a.x, y, "╰", 1, rule);
+    put(buf, a.right() - 1, y, "╯", 1, rule);
+    let room = (a.width as usize).saturating_sub(6);
+    let mut used = 0;
+    let mut x = a.x + 3;
+    for (i, (k, d)) in HINTS.iter().enumerate() {
+        let gap = (i > 0) as usize;
+        let n = gap + k.len() + 2 + 1 + d.len();
+        if used + n > room {
+            break;
+        }
+        x += put(buf, x, y, &" ".repeat(gap), gap, Style::new());
+        x += put(buf, x, y, &format!("[{k}]"), n, theme.bold(theme.accent));
+        x += put(buf, x, y, &format!(" {d}"), n, theme.muted());
+        used += n;
+    }
+    if used > 0 {
+        put(buf, a.x + 2, y, " ", 1, Style::new());
+        put(buf, x, y, " ", 1, Style::new());
+    }
+}
+
+/// Row 1 `01:42 ━━━━●──── 04:03`; row 2 `VOL 70%   ⏮   ⏸   ⏭   12 / 248` (§4.6).
+fn transport(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &App, theme: &Theme, two: bool) {
+    let dur = duration(app);
+    let (el, tot) = (
+        fmt_dur(app.position),
+        dur.map(fmt_dur).unwrap_or_else(|| "--:--".into()),
+    );
+    let mut cx = x + put(buf, x, y, &el, w as usize, theme.bold(theme.accent));
+    let bw = (w as usize).saturating_sub(width(&el) + width(&tot) + 2);
+    if bw >= 3 {
+        let ratio = match dur {
+            Some(d) if !d.is_zero() => {
+                (app.position.as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        let knob = ((ratio * (bw - 1) as f64).round() as usize).min(bw - 1);
+        cx += 1;
+        cx += put(buf, cx, y, &"━".repeat(knob), knob, theme.fg(theme.accent));
+        cx += put(buf, cx, y, "●", 1, theme.bold(theme.accent2));
+        put(
+            buf,
+            cx,
+            y,
+            &"─".repeat(bw - 1 - knob),
+            bw,
+            theme.fg(theme.rule),
+        );
+    }
+    let tw = width(&tot) as u16;
+    if width(&el) as u16 + 1 + tw <= w {
+        put(buf, x + w - tw, y, &tot, tw as usize, theme.muted());
+    }
+    if !two {
+        return;
+    }
+    let y = y + 1;
+    let vol = format!("{}%", app.config.volume.min(100));
+    let (v, vs) = if app.config.muted {
+        ("MUTE", theme.bold(theme.warning))
+    } else {
+        (vol.as_str(), theme.bold(theme.accent))
+    };
+    let lw = segs(buf, x, y, &[("VOL ", theme.muted()), (v, vs)]) - x;
+    let n = app
+        .queue
+        .current
+        .map(|i| (i + 1).to_string())
+        .unwrap_or_else(|| "–".into());
+    let len = format!(" / {}", app.queue.items.len());
+    let rw = (width(&n) + width(&len)) as u16;
+    let rx = (x + w).saturating_sub(rw);
+    let mid = x + w.saturating_sub(7) / 2;
+    if mid > x + lw && mid + 8 <= rx {
+        let play = if app.play_state == PlayState::Playing {
+            "⏸"
+        } else {
+            "▶"
+        };
+        let gap = ("   ", Style::new());
+        segs(
+            buf,
+            mid,
+            y,
+            &[
+                ("⏮", theme.fg(theme.fg)),
+                gap,
+                (play, theme.bold(theme.accent)),
+                gap,
+                ("⏭", theme.fg(theme.fg)),
+            ],
+        );
+    }
+    if rx > x + lw {
+        segs(
+            buf,
+            rx,
+            y,
+            &[
+                (n.as_str(), theme.bold(theme.fg)),
+                (len.as_str(), theme.muted()),
+            ],
+        );
+    }
+}
+
+/// `› message` (§4.7).
+fn status_row(buf: &mut Buffer, x: u16, y: u16, w: u16, s: &str, theme: &Theme) {
+    let w = w as usize;
+    put(buf, x, y, "›", w, theme.bold(theme.accent2));
+    put(
+        buf,
+        x + 2,
+        y,
+        &fit(s, w.saturating_sub(2)),
+        w.saturating_sub(2),
+        theme.fg(theme.fg),
+    );
+}
+
+/// Library is at the top level with no search or prompt: the sidebar grid can show it.
+fn lib_at_views(app: &App) -> bool {
+    app.library.at_views()
+}
+
+fn draw_full(frame: &mut Frame, a: Rect, app: &App, theme: &Theme) {
     let status = status_text(app);
-    let [head, st, np, body, prog, hints] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(status.is_some() as u16),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    header(frame, head, app, theme);
-    if let Some(s) = status {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                fit(&s, st.width as usize),
-                theme.fg(theme.accent2),
-            )),
-            st,
-        );
+    let body_h = a.height - if status.is_some() { 7 } else { 5 };
+    let body_y = a.y + 1;
+    let rule1 = body_y + body_h;
+    let (ix, iw) = (a.x + 2, a.width - 4);
+    let buf = frame.buffer_mut();
+    if let Some(s) = &status {
+        outer_frame(buf, a, &[rule1, rule1 + 3], theme);
+        status_row(buf, ix, rule1 + 4, iw, s, theme);
+    } else {
+        outer_frame(buf, a, &[rule1], theme);
     }
-    let heart = if app.now_playing_favorite { "♥ " } else { "" };
-    let now = match track(app) {
-        Some(t) => format!(
-            "{} {heart}{}{}",
-            state_icon(app),
-            t.title,
-            t.artist
-                .as_ref()
-                .map(|a| format!(" — {a}"))
-                .unwrap_or_default()
-        ),
-        None => "Nothing playing · press O to open files".into(),
+    header(buf, a, app, theme);
+    footer(buf, a, theme);
+    transport(buf, ix, rule1 + 1, iw, app, theme, true);
+
+    let lib = app.focus == Panel::Library;
+    let l = if lib {
+        (iw - 2) / 2
+    } else if a.width >= WIDE_W {
+        37
+    } else {
+        28
     };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            fit(&now, np.width as usize),
-            theme.fg(theme.fg).add_modifier(Modifier::BOLD),
-        )),
-        np,
-    );
-    if !body.is_empty() {
-        if app.focus == Panel::Library {
-            library::render(frame, body, &app.library, theme, true);
-        } else if app.queue.items.is_empty() {
-            welcome(frame, body, theme);
-        } else if body.height >= 8 && body.width >= 40 {
-            let [q, v] =
-                Layout::vertical([Constraint::Percentage(50), Constraint::Fill(1)]).areas(body);
-            queue_list(frame, q, app, theme);
-            visualizers::render(frame.buffer_mut(), v, &app.vis, app.vis_mode, theme);
-        } else if app.focus == Panel::Visualizer {
-            visualizers::render(frame.buffer_mut(), body, &app.vis, app.vis_mode, theme);
-        } else {
-            queue_list(frame, body, app, theme);
+    let left = Rect::new(ix, body_y, l, body_h);
+    let main = Rect::new(ix + l + 2, body_y, iw - l - 2, body_h);
+
+    let sidebar = a.width >= WIDE_W && body_h >= 20;
+    let in_sidebar = lib && sidebar && lib_at_views(app);
+    let list = if sidebar {
+        let r = Rect {
+            height: SIDEBAR_H,
+            ..left
+        };
+        library::sidebar(buf, r, &app.library, theme, in_sidebar);
+        Rect {
+            y: left.y + SIDEBAR_H,
+            height: left.height - SIDEBAR_H,
+            ..left
         }
+    } else {
+        left
+    };
+    if lib && !in_sidebar {
+        library::render(frame, list, &app.library, theme, true);
+    } else {
+        queue_section(frame.buffer_mut(), list, app, theme);
     }
-    frame.render_widget(
-        Paragraph::new(progress_line(app, theme, prog.width as usize)),
-        prog,
+
+    let np_h = if body_h >= 22 { 12 } else { 6 };
+    let np = Rect {
+        height: np_h,
+        ..main
+    };
+    if app.queue.items.is_empty() && track(app).is_none() {
+        welcome(frame, np, theme);
+    } else {
+        now_playing(frame, np, app, theme, np_h == 12);
+    }
+    let rule = theme.fg(theme.rule);
+    hline(
+        frame.buffer_mut(),
+        main.x,
+        main.y + np_h,
+        main.width,
+        "─",
+        rule,
     );
-    frame.render_widget(
-        Paragraph::new(hints_line(theme, hints.width as usize)),
-        hints,
-    );
+    let vis = Rect {
+        y: main.y + np_h + 1,
+        height: body_h - np_h - 1,
+        ..main
+    };
+    vis_section(frame.buffer_mut(), vis, app, theme);
 }
 
-fn draw_fullscreen(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let [vis, bar] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-    visualizers::render(frame.buffer_mut(), vis, &app.vis, app.vis_mode, theme);
+fn draw_compact(frame: &mut Frame, a: Rect, app: &App, theme: &Theme) {
+    // Collapse order (§2.5): status row needs H ≥ 8, transport row 2 + its rule H ≥ 10.
+    let status = status_text(app).filter(|_| a.height >= 8);
+    let two = a.height >= 10;
+    let body_y = a.y + 2 + status.is_some() as u16;
+    let t1 = a.bottom() - if two { 3 } else { 2 };
+    let body_h = (t1 - two as u16).saturating_sub(body_y);
+    let (ix, iw) = (a.x + 2, a.width - 4);
+    let buf = frame.buffer_mut();
+    let rules = [t1 - 1];
+    outer_frame(buf, a, if two { &rules } else { &[] }, theme);
+    header(buf, a, app, theme);
+    footer(buf, a, theme);
+    transport(buf, ix, t1, iw, app, theme, two);
+    if let Some(s) = &status {
+        status_row(buf, ix, a.y + 2, iw, s, theme);
+    }
+    let y = a.y + 1;
+    match track(app) {
+        Some(t) => {
+            let mut x = ix;
+            if app.now_playing_favorite {
+                x += put(buf, x, y, "♥ ", 2, theme.bold(theme.accent));
+            }
+            let now = match &t.artist {
+                Some(ar) => format!("{} — {ar}", t.title),
+                None => t.title.clone(),
+            };
+            let room = (iw - (x - ix)) as usize;
+            put(buf, x, y, &fit(&now, room), room, theme.bold(theme.fg));
+        }
+        None => {
+            let s = fit("Nothing playing · press O to open files", iw as usize);
+            put(buf, ix, y, &s, iw as usize, theme.muted());
+        }
+    }
+    let (q, s) = if body_h < 6 {
+        (body_h, 0)
+    } else {
+        (body_h / 2, body_h - body_h / 2)
+    };
+    let list = Rect::new(ix, body_y, iw, q);
+    if app.focus == Panel::Library {
+        library::render(frame, list, &app.library, theme, true);
+    } else {
+        queue_list(frame.buffer_mut(), list, app, theme);
+    }
+    if s > 0 {
+        let mut r = Rect::new(ix, body_y + q, iw, s);
+        let buf = frame.buffer_mut();
+        // No label row here (§2.5), so focus would be invisible: lend the top vis row to the chip.
+        if app.focus == Panel::Visualizer {
+            section_label(buf, r, &vis_label(app), None, true, theme);
+            r.y += 1;
+            r.height -= 1;
+        }
+        visualizers::render(buf, r, &app.vis, app.vis_mode, theme, false);
+    }
+}
+
+fn vis_label(app: &App) -> String {
+    let l = app.vis_mode.label();
+    match app.vis_mode {
+        VisMode::Spectrum | VisMode::Mirror | VisMode::Circular | VisMode::Waterfall => {
+            format!("{l} / FFT {}", app.config.fft_size)
+        }
+        VisMode::Orbit | VisMode::Waveform | VisMode::Oscilloscope => l.into(),
+    }
+}
+
+/// Label row (` SPECTRUM / FFT 4096 ` … `● LIVE`) and the visualizer below it (§4.5).
+fn vis_section(buf: &mut Buffer, r: Rect, app: &App, theme: &Theme) {
+    if r.is_empty() {
+        return;
+    }
+    let live = if app.play_state == PlayState::Playing {
+        ("● LIVE", theme.fg(theme.accent2))
+    } else {
+        ("● IDLE", theme.muted())
+    };
+    let focused = app.focus == Panel::Visualizer;
+    section_label(buf, r, &vis_label(app), Some(live), focused, theme);
+    let bars = Rect {
+        y: r.y + 1,
+        height: r.height - 1,
+        ..r
+    };
+    visualizers::render(buf, bars, &app.vis, app.vis_mode, theme, true);
+}
+
+fn draw_fullscreen(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
+    let vis = Rect::new(a.x + 1, a.y, a.width - 2, a.height - 2);
+    visualizers::render(buf, vis, &app.vis, app.vis_mode, theme, true);
+    let y = a.bottom() - 1;
+    hline(buf, a.x, y - 1, a.width, "─", theme.fg(theme.rule));
     let title = track(app)
-        .map(|t| {
-            let a = t
-                .artist
-                .as_ref()
-                .map(|a| format!(" — {a}"))
-                .unwrap_or_default();
-            format!("{}{a}", t.title)
+        .map(|t| match &t.artist {
+            Some(ar) => format!("{} — {ar}", t.title),
+            None => t.title.clone(),
         })
         .unwrap_or_else(|| "Nothing playing".into());
     let time = format!(
@@ -345,19 +559,33 @@ fn draw_fullscreen(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         fmt_dur(app.position),
         duration(app).map(fmt_dur).unwrap_or_else(|| "--:--".into())
     );
-    let right = format!("{}  [F] exit  [V] mode ", app.vis_mode.label());
-    let w = bar.width as usize;
-    let room = w.saturating_sub(width(&time) + width(&right) + 4);
-    let line = Line::from(vec![
-        Span::styled(format!(" {time}  "), theme.fg(theme.accent)),
-        Span::styled(fit(&title, room), theme.fg(theme.fg)),
-    ]);
-    frame.render_widget(Paragraph::new(line), bar);
-    if width(&time) + width(&right) + 3 <= w {
-        frame.render_widget(
-            Paragraph::new(Line::styled(right, theme.fg(theme.dim)).right_aligned()),
-            bar,
-        );
+    let label = vis_label(app);
+    let (key, muted) = (theme.bold(theme.accent), theme.muted());
+    let right = [
+        (label.as_str(), muted),
+        ("  ", Style::new()),
+        ("[F]", key),
+        (" exit  ", muted),
+        ("[V]", key),
+        (" mode ", muted),
+    ];
+    let w = a.width as usize;
+    let show_right = width(&time) + segs_w(&right) + 3 <= w;
+    let rw = if show_right { segs_w(&right) } else { 0 };
+    let room = w.saturating_sub(width(&time) + 3 + rw + 1);
+    let x = segs(
+        buf,
+        a.x,
+        y,
+        &[
+            (" ", Style::new()),
+            (time.as_str(), key),
+            ("  ", Style::new()),
+        ],
+    );
+    put(buf, x, y, &fit(&title, room), room, theme.fg(theme.fg));
+    if show_right {
+        segs(buf, a.right() - rw as u16, y, &right);
     }
 }
 
@@ -373,6 +601,7 @@ fn status_text(app: &App) -> Option<String> {
     }
 }
 
+/// Logo, `Press O to open files`, tagline, author; centred (§4.10).
 fn welcome(frame: &mut Frame, area: Rect, theme: &Theme) {
     let w = area.width as usize;
     let logo: &[&str] = if w >= width(LOGO_BIG[0]) && area.height >= 10 {
@@ -386,29 +615,22 @@ fn welcome(frame: &mut Frame, area: Rect, theme: &Theme) {
     let mut lines: Vec<Line> = logo
         .iter()
         .enumerate()
-        .map(|(i, l)| {
-            Line::styled(
-                *l,
-                theme
-                    .fg(theme.grad(i as f32 / n as f32))
-                    .add_modifier(Modifier::BOLD),
-            )
-        })
+        .map(|(i, l)| Line::styled(*l, theme.bold(theme.grad(i as f32 / n as f32))))
         .collect();
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
         Span::styled("Press ", theme.fg(theme.fg)),
-        Span::styled("O", theme.fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled("O", theme.bold(theme.accent)),
         Span::styled(" to open files", theme.fg(theme.fg)),
     ]));
     lines.push(Line::styled(
         fit(crate::TAGLINE, w),
         theme.fg(theme.accent2),
     ));
-    lines.push(Line::styled(
-        format!("by {}", crate::AUTHOR),
-        theme.fg(theme.dim),
-    ));
+    lines.push(Line::styled(format!("by {}", crate::AUTHOR), theme.muted()));
+    // Drop the logo first when the area is short, so the text always shows.
+    let extra = lines.len().saturating_sub(area.height as usize);
+    let lines: Vec<Line> = lines.into_iter().skip(extra.min(n + 1)).collect();
     let h = lines.len() as u16;
     let top = area.y + area.height.saturating_sub(h) / 2;
     let r = Rect {
@@ -419,60 +641,75 @@ fn welcome(frame: &mut Frame, area: Rect, theme: &Theme) {
     frame.render_widget(Paragraph::new(lines).centered(), r);
 }
 
-fn queue_list(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let h = area.height as usize;
-    let w = area.width as usize;
+/// ` QUEUE · n ` label (chip when focused) and the queue rows.
+fn queue_section(buf: &mut Buffer, r: Rect, app: &App, theme: &Theme) {
+    if r.is_empty() {
+        return;
+    }
+    let label = format!("QUEUE · {}", app.queue.items.len());
+    section_label(buf, r, &label, None, app.focus == Panel::Queue, theme);
+    let rows = Rect {
+        y: r.y + 1,
+        height: r.height - 1,
+        ..r
+    };
+    queue_list(buf, rows, app, theme);
+}
+
+/// List rows per §4.2: `▶ ` or 2 spaces, `title — artist`, right-aligned duration.
+fn queue_list(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+    let (h, w) = (area.height as usize, area.width as usize);
     let len = app.queue.items.len();
-    if h == 0 || w == 0 || len == 0 {
+    if h == 0 || w == 0 {
+        return;
+    }
+    if len == 0 {
+        let s = fit("  Queue is empty · press O to open files", w);
+        put(buf, area.x, area.y, &s, w, theme.muted());
         return;
     }
     let cursor = app.queue_cursor.min(len - 1);
     let off = cursor.saturating_sub(h - 1);
-    let lines: Vec<Line> = app
+    for (row, (i, t)) in app
         .queue
         .items
         .iter()
         .enumerate()
         .skip(off)
         .take(h)
-        .map(|(i, t)| {
-            let cur = app.queue.current == Some(i);
-            let mark = if cur { "▶ " } else { "  " };
-            let dur = t
-                .duration
-                .map(|d| format!(" {}", fmt_dur(d)))
-                .unwrap_or_default();
-            let text = match &t.artist {
-                Some(a) => format!("{} — {a}", t.title),
-                None => t.title.clone(),
-            };
-            let room = w.saturating_sub(2 + width(&dur));
-            let text = fit(&text, room);
-            let pad = room.saturating_sub(width(&text));
-            let style = if i == cursor && app.focus == Panel::Queue {
-                theme.highlight()
-            } else if cur {
-                theme.fg(theme.accent).add_modifier(Modifier::BOLD)
-            } else if i == cursor {
-                theme.fg(theme.fg).add_modifier(Modifier::UNDERLINED)
-            } else {
-                theme.fg(theme.fg)
-            };
-            let dstyle = if i == cursor && app.focus == Panel::Queue {
-                style
-            } else {
-                theme.fg(theme.dim)
-            };
-            Line::from(vec![
-                Span::raw(mark),
-                Span::raw(text),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(dur, dstyle),
-            ])
-            .style(style)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines), area);
+        .enumerate()
+    {
+        let y = area.y + row as u16;
+        let cur = app.queue.current == Some(i);
+        let dur = t.duration.map(fmt_dur).unwrap_or_default();
+        let text = match &t.artist {
+            Some(a) => format!("{} — {a}", t.title),
+            None => t.title.clone(),
+        };
+        let room = w.saturating_sub(2 + width(&dur) + 1);
+        let (ts, ds) = if i == cursor && app.focus == Panel::Queue {
+            let hl = theme.highlight();
+            buf.set_style(
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+                hl,
+            );
+            (hl, hl)
+        } else if cur {
+            (theme.bold(theme.accent), theme.muted())
+        } else {
+            (theme.fg(theme.fg), theme.muted())
+        };
+        put(buf, area.x, y, if cur { "▶ " } else { "  " }, w, ts);
+        put(buf, area.x + 2, y, &fit(&text, room), room, ts);
+        let dw = width(&dur) as u16;
+        if dw + 3 <= area.width {
+            put(buf, area.right() - dw, y, &dur, dw as usize, ds);
+        }
+    }
 }
 
 fn tech_line(app: &App, t: Option<&TrackInfo>) -> String {
@@ -508,152 +745,85 @@ fn tech_line(app: &App, t: Option<&TrackInfo>) -> String {
     parts.join(" · ")
 }
 
-/// Cover to draw, unless art is disabled in config.
-fn cover(app: &App) -> Option<&artwork::Artwork> {
-    app.artwork
-        .as_deref()
-        .filter(|_| app.config.artwork != ArtMode::Off)
-}
-
-fn now_playing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    if area.is_empty() {
+fn now_playing(frame: &mut Frame, text: Rect, app: &App, theme: &Theme, tall: bool) {
+    let (x, y, w) = (text.x, text.y, text.width as usize);
+    let buf = frame.buffer_mut();
+    let muted = theme.muted();
+    put(buf, x, y, &fit("NOW PLAYING", w), w, muted);
+    let Some(t) = track(app) else {
+        put(buf, x, y + 2, &fit("Nothing playing", w), w, muted);
+        put(buf, x, y + 3, &fit("Press O to open files", w), w, muted);
         return;
+    };
+    let ty = y + if tall { 2 } else { 1 };
+    let mut tx = x;
+    if app.now_playing_favorite {
+        tx += put(buf, tx, ty, "♥ ", w, theme.bold(theme.accent));
     }
-    let art_w = width(VINYL[0]) as u16 + 2;
-    let text_area = if let (Some(art), true) = (cover(app), area.width >= 30 && area.height >= 3) {
-        // Square-ish box from the panel height: cells are ~2x taller than wide.
-        let box_w = (area.height * 2).min(area.width / 2);
-        artwork::render(
-            frame,
-            Rect {
-                x: area.x + 1,
-                width: box_w,
-                ..area
-            },
-            art,
-            app.config.artwork,
-            theme,
-        );
-        Rect {
-            x: area.x + box_w + 3,
-            width: area.width - box_w - 3,
-            ..area
-        }
-    } else if area.width >= 36 && area.height >= VINYL.len() as u16 {
-        let art = Rect {
-            width: art_w,
-            ..area
-        };
-        let lines: Vec<Line> = VINYL
-            .iter()
-            .enumerate()
-            .map(|(i, l)| Line::styled(format!(" {l}"), theme.fg(theme.grad(i as f32 / 5.0))))
-            .collect();
-        frame.render_widget(Paragraph::new(lines), art);
-        Rect {
-            x: area.x + art_w,
-            width: area.width - art_w,
-            ..area
-        }
+    let room = w.saturating_sub((tx - x) as usize);
+    put(
+        buf,
+        tx,
+        ty,
+        &fit(&t.title, room),
+        room,
+        theme.bold(theme.fg),
+    );
+    let artist = t.artist.as_deref().unwrap_or("Unknown artist");
+    let album = match (&t.album, t.year) {
+        (Some(a), Some(yr)) => format!("{a} ({yr})"),
+        (Some(a), None) => a.clone(),
+        (None, Some(yr)) => format!("({yr})"),
+        (None, None) => String::new(),
+    };
+    let (tech1, tech2) = split_at_sep(&tech_line(app, Some(t)), " · ", w);
+    let fg = theme.fg(theme.fg);
+    let tech_y = if tall {
+        put(buf, x, y + 3, &fit(artist, w), w, fg);
+        put(buf, x, y + 4, &fit(&album, w), w, muted);
+        y + 6
     } else {
-        area
-    };
-    let w = text_area.width as usize;
-    let t = track(app);
-    let lines = match t {
-        None => vec![
-            Line::styled("Nothing playing", theme.fg(theme.dim)),
-            Line::raw(""),
-            Line::styled(fit("Press O to open files", w), theme.fg(theme.dim)),
-        ],
-        Some(t) => {
-            let artist = t.artist.clone().unwrap_or_else(|| "Unknown artist".into());
-            let album = t
-                .album
-                .as_ref()
-                .map(|a| format!(" · {a}"))
-                .unwrap_or_default();
-            let year = t.year.map(|y| format!(" ({y})")).unwrap_or_default();
-            let pos = app
-                .queue
-                .current
-                .map(|i| format!("Track {} of {}", i + 1, app.queue.items.len()))
-                .unwrap_or_default();
-            vec![
-                Line::styled(
-                    fit(
-                        &if app.now_playing_favorite {
-                            format!("♥ {}", t.title)
-                        } else {
-                            t.title.clone()
-                        },
-                        w,
-                    ),
-                    theme.fg(theme.fg).add_modifier(Modifier::BOLD),
-                ),
-                Line::styled(
-                    fit(&format!("{artist}{album}{year}"), w),
-                    theme.fg(theme.accent2),
-                ),
-                Line::styled(fit(&tech_line(app, Some(t)), w), theme.fg(theme.dim)),
-                Line::raw(""),
-                Line::styled(
-                    fit(&format!("{} {pos}", state_icon(app)), w),
-                    theme.fg(theme.accent),
-                ),
-            ]
-        }
-    };
-    frame.render_widget(Paragraph::new(lines), text_area);
-}
-
-/// `▶ 01:42 ━━━━━●───── 04:03   VOL 70%`
-pub fn progress_line(app: &App, theme: &Theme, w: usize) -> Line<'static> {
-    let dur = duration(app);
-    let pos = fmt_dur(app.position);
-    let end = dur.map(fmt_dur).unwrap_or_else(|| "--:--".into());
-    let vol = volume_text(app);
-    let icon = state_icon(app);
-    let fixed = width(icon) + 1 + width(&pos) + 1 + 1 + width(&end) + 3 + width(&vol);
-    let bw = w.saturating_sub(fixed);
-    let mut spans = vec![
-        Span::styled(format!("{icon} "), theme.fg(theme.accent)),
-        Span::styled(pos, theme.fg(theme.fg)),
-        Span::raw(" "),
-    ];
-    if bw >= 3 {
-        let ratio = match dur {
-            Some(d) if !d.is_zero() => {
-                (app.position.as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0)
-            }
-            _ => 0.0,
+        let s = if album.is_empty() {
+            artist.to_string()
+        } else {
+            format!("{artist} · {album}")
         };
-        let knob = ((ratio * (bw - 1) as f64).round() as usize).min(bw - 1);
-        spans.push(Span::styled("━".repeat(knob), theme.fg(theme.accent)));
-        spans.push(Span::styled("●", theme.fg(theme.accent2)));
-        spans.push(Span::styled("─".repeat(bw - 1 - knob), theme.fg(theme.dim)));
-    }
-    spans.push(Span::styled(format!(" {end}"), theme.fg(theme.fg)));
-    spans.push(Span::raw("   "));
-    spans.push(Span::styled(vol, theme.fg(theme.accent2)));
-    Line::from(spans)
+        put(buf, x, y + 2, &fit(&s, w), w, fg);
+        y + 3
+    };
+    put(buf, x, tech_y, &tech1, w, muted);
+    put(buf, x, tech_y + 1, &tech2, w, muted);
 }
 
-/// `[O] Open [SPACE] Play …`, keeping as many hints as fit.
-pub fn hints_line(theme: &Theme, w: usize) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut used = 0;
-    for (k, d) in HINTS {
-        let n = k.len() + d.len() + 4;
-        if used + n > w + 1 {
-            break;
-        }
-        used += n;
-        spans.push(Span::styled(
-            format!("[{k}]"),
-            theme.fg(theme.accent).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!(" {d} "), theme.fg(theme.dim)));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// Rows (text) holding at least one highlight-bg cell, compact 50x15.
+    fn highlighted_rows(focus: Panel) -> Vec<String> {
+        let mut app = App::new(Config::default());
+        app.focus = focus;
+        let theme = Theme::by_name("aura");
+        let mut term = Terminal::new(TestBackend::new(50, 15)).unwrap();
+        term.draw(|f| draw_with_theme(f, &app, &theme)).unwrap();
+        let buf = term.backend().buffer();
+        (0..15)
+            .filter(|&y| (0..50).any(|x| buf[(x, y)].bg == theme.highlight_bg))
+            .map(|y| (0..50).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
     }
-    Line::from(spans)
+
+    #[test]
+    fn compact_visualizer_focus_is_visible() {
+        let rows = highlighted_rows(Panel::Visualizer);
+        assert!(rows.len() == 1 && rows[0].contains(" ORBIT "), "{rows:?}");
+        // Unfocused keeps the §2.5 mockup: no label row.
+        assert!(
+            highlighted_rows(Panel::Queue)
+                .iter()
+                .all(|r| !r.contains("ORBIT"))
+        );
+    }
 }

@@ -1,13 +1,13 @@
 //! Help overlay: every control, main view and file browser.
 
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::style::Style;
 
 use super::theme::Theme;
-use super::widgets::{centered, fit};
+use super::widgets::{fit, overlay, put, width};
+use crate::app::App;
 
 /// (keys, description); a key of "" marks a section heading.
 pub const CONTROLS: &[(&str, &str)] = &[
@@ -34,7 +34,7 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("v", "Cycle visualizer"),
     ("f", "Fullscreen visualizer"),
     ("t", "Cycle theme"),
-    ("c", "Cycle artwork style"),
+    ("Shift+Tab", "Queue from listening"),
     ("Tab  Shift+Tab", "Switch panel"),
     ("?", "Toggle help"),
     ("Esc", "Close / back"),
@@ -64,62 +64,118 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("e  i", "Export M3U8 / import M3U"),
 ];
 
-pub fn render(frame: &mut Frame, area: Rect, theme: &Theme) {
+/// Scroll keys while help is open (↑↓ j k PgUp PgDn Home End); other keys do nothing.
+pub fn scroll(app: &mut App, key: &KeyEvent) {
+    let s = app.help_scroll;
+    app.help_scroll = match key.code {
+        KeyCode::Up | KeyCode::Char('k') => s.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => s + 1,
+        KeyCode::PageUp => s.saturating_sub(10),
+        KeyCode::PageDown => s + 10,
+        KeyCode::Home => 0,
+        KeyCode::End => usize::MAX,
+        _ => s,
+    }
+    .min(app.help_max.get());
+}
+
+pub fn render(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    // Geometry per UI_SPEC §4.9 / mockups.py `help_overlay`.
     const KEY_W: usize = 21;
-    const COL_W: usize = KEY_W + 28;
+    let (w, h) = (area.width as usize, area.height as usize);
     let rows = CONTROLS.len();
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let cols = if rows > inner_h && area.width as usize >= COL_W * 2 + 3 {
+    let cols = if rows > h.saturating_sub(4) && w >= 100 {
         2
     } else {
         1
     };
     let per_col = rows.div_ceil(cols);
-    let pop = centered(
-        area,
-        (COL_W * cols + 2 + cols - 1) as u16,
-        (per_col + 2) as u16,
+    let pw = if cols == 2 {
+        w - 2
+    } else {
+        56.min(w.saturating_sub(2))
+    };
+    let col_w = if cols == 2 {
+        (pw - 5) / 2
+    } else {
+        pw.saturating_sub(4)
+    };
+    let ph = (per_col + 2).min(h.saturating_sub(2));
+    let pop = Rect::new(
+        area.x + ((w - pw) / 2) as u16,
+        area.y + ((h - ph) / 2) as u16,
+        pw as u16,
+        ph as u16,
     );
-    if pop.width < 4 || pop.height < 3 {
+    let buf = frame.buffer_mut();
+    let title = [(" HELP · press ? or Esc to close ", theme.bold(theme.accent))];
+    let inner = overlay(buf, pop, &title, theme);
+    let view = inner.height as usize;
+    // §4.9 is silent on overflow: rows scroll, with a position chip in the bottom border.
+    let max = per_col.saturating_sub(view);
+    app.help_max.set(max);
+    if inner.is_empty() {
         return;
     }
-    frame.render_widget(Clear, pop);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(theme.fg(theme.accent))
-        .style(theme.base())
-        .title(Span::styled(
-            " HELP · press ? or Esc to close ",
-            theme.fg(theme.accent).add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
-    let col_w = (inner.width as usize + 1) / cols;
-    for (c, chunk) in CONTROLS.chunks(per_col.max(1)).enumerate() {
-        let lines: Vec<Line> = chunk
-            .iter()
-            .map(|(k, d)| {
-                if k.is_empty() {
-                    Line::styled(
-                        fit(d, col_w),
-                        theme.fg(theme.accent2).add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    let key = fit(k, KEY_W.min(col_w));
-                    let pad = KEY_W.saturating_sub(super::widgets::width(&key));
-                    Line::from(vec![
-                        Span::styled(format!("{key}{}", " ".repeat(pad)), theme.fg(theme.accent)),
-                        Span::styled(fit(d, col_w.saturating_sub(KEY_W)), theme.fg(theme.fg)),
-                    ])
-                }
-            })
-            .collect();
-        let x = inner.x.saturating_add((c * col_w) as u16);
-        let r = Rect {
-            x,
-            width: (col_w as u16).min(inner.right().saturating_sub(x)),
-            ..inner
+    let top = app.help_scroll.min(max);
+    let bg = Style::new().bg(theme.surface);
+    if max > 0 {
+        let arrows = match (top > 0, top < max) {
+            (true, true) => "↑↓",
+            (false, _) => "↓ more",
+            _ => "↑",
         };
-        frame.render_widget(Paragraph::new(lines), r);
+        let chip = format!(" {}–{}/{per_col} {arrows} ", top + 1, top + view);
+        let cw = width(&chip);
+        if cw + 4 <= pw {
+            let x = pop.right() - 2 - cw as u16;
+            put(
+                buf,
+                x,
+                pop.bottom() - 1,
+                &chip,
+                cw,
+                theme.bold(theme.accent).patch(bg),
+            );
+        }
+    }
+    for (i, (k, d)) in CONTROLS.iter().enumerate() {
+        let (c, r) = (i / per_col, i % per_col);
+        let Some(r) = r.checked_sub(top).filter(|&r| r < view) else {
+            continue;
+        };
+        let x = pop.x + 2 + (c * (col_w + 1)) as u16;
+        let y = inner.y + r as u16;
+        if k.is_empty() {
+            put(
+                buf,
+                x,
+                y,
+                &fit(d, col_w),
+                col_w,
+                theme.muted().bold().patch(bg),
+            );
+        } else {
+            let kw = (KEY_W - 1).min(col_w);
+            put(
+                buf,
+                x,
+                y,
+                &fit(k, kw),
+                kw,
+                theme.bold(theme.accent).patch(bg),
+            );
+            let dw = col_w.saturating_sub(KEY_W);
+            if dw > 0 {
+                put(
+                    buf,
+                    x + KEY_W as u16,
+                    y,
+                    &fit(d, dw),
+                    dw,
+                    theme.fg(theme.fg).patch(bg),
+                );
+            }
+        }
     }
 }

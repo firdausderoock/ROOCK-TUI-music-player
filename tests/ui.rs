@@ -87,12 +87,84 @@ fn populated() -> App {
 }
 
 #[test]
+fn orbit_launch_ignores_legacy_mode_but_keeps_theme_and_keys() {
+    use clap::Parser;
+    let cfg: Config = toml::from_str(
+        "theme='nord'\nvisualizer='waterfall'\nartwork='ascii'\n[keys]\nartwork=['z']\nnext=['y']",
+    )
+    .unwrap();
+    let app = App::new(cfg);
+    assert_eq!(app.config.theme, "nord");
+    assert_eq!(app.vis_mode.label(), "ORBIT");
+    assert_eq!(app.vis_mode.next(), VisMode::Spectrum);
+    let (keys, warnings) = roock::input::keybindings::Keymap::from_config(&app.config.keys);
+    assert!(warnings.is_empty());
+    assert_eq!(keys.map(&ch('y')), Some(roock::input::Action::Next));
+    for c in ['c', 'C', 'z'] {
+        assert_eq!(keys.map(&ch(c)), None);
+    }
+    for mode in VisMode::ALL {
+        let name = format!("{mode:?}").to_lowercase();
+        let cli = roock::cli::Cli::try_parse_from(["roock", "--visualizer", &name]).unwrap();
+        assert_eq!(cli.visualizer, Some(mode));
+    }
+}
+
+#[test]
 fn renders_every_size_without_panic() {
     let empty = App::new(Config::default());
     let full = populated();
     for (w, h) in SIZES {
         render(&empty, w, h);
         render(&full, w, h);
+    }
+}
+
+/// UI_SPEC §10: frame corners, brand, peak role, transport index, light bg at target sizes.
+#[test]
+fn aura_layout_checks_at_spec_sizes() {
+    let mut app = populated();
+    app.focus = Panel::Queue;
+    app.vis_mode = VisMode::Spectrum;
+    app.queue.current = Some(11);
+    for name in ["aura", "catppuccin-latte", "gruvbox-light"] {
+        let theme = Theme::by_name(name);
+        for (w, h) in [(110, 32), (80, 24), (50, 15)] {
+            for help in [false, true] {
+                app.show_help = help;
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                term.draw(|f| ui::draw_with_theme(f, &app, &theme)).unwrap();
+                let buf = term.backend().buffer();
+                let ctx = format!("{name} {w}x{h} help={help}");
+                if theme.is_light() {
+                    // Cells hidden behind a wide glyph are never painted; skip them.
+                    let cells = buf.content();
+                    let bad = (0..cells.len()).find(|&i| {
+                        cells[i].bg == ratatui::style::Color::Reset
+                            && !(i > 0 && ui::widgets::width(cells[i - 1].symbol()) > 1)
+                    });
+                    assert!(bad.is_none(), "{ctx}: Reset bg at cell {bad:?}");
+                }
+                if help {
+                    continue;
+                }
+                assert_eq!(buf[(0, 0)].symbol(), "╭", "{ctx}");
+                assert_eq!(buf[(w - 1, h - 1)].symbol(), "╯", "{ctx}");
+                let rows: Vec<String> = (0..h)
+                    .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+                    .collect();
+                assert!(rows[0].contains("◈ R O O C K"), "{ctx}: {}", rows[0]);
+                let transport = rows[(h - 6) as usize..].join("\n");
+                assert!(transport.contains("12 / 30"), "{ctx}: {transport}");
+                assert!(
+                    transport.contains("01:42") && transport.contains("04:03"),
+                    "{ctx}"
+                );
+                let caps: Vec<_> = buf.content().iter().filter(|c| c.symbol() == "▔").collect();
+                assert!(!caps.is_empty(), "{ctx}: no peak caps");
+                assert!(caps.iter().all(|c| c.fg == theme.peak), "{ctx}");
+            }
+        }
     }
 }
 
@@ -124,14 +196,15 @@ fn every_mode_theme_and_overlay_renders() {
 fn main_view_text_80x24() {
     let t = render(&App::new(Config::default()), 80, 24);
     assert!(t.contains("R O O C K"), "{t}");
-    assert!(t.contains("QUEUE"));
+    assert!(!t.contains("QUEUE"));
     assert!(t.contains("Press O to open files"));
     assert!(t.contains("by deroock"));
-    assert!(t.contains("[O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit"));
-    assert!(t.contains("SPECTRUM"));
+    assert!(t.contains("Tab Library"));
+    assert!(t.contains('@') && !t.contains("SPECTRUM"));
 
     let mut app = populated();
     app.focus = Panel::Queue;
+    app.vis_mode = VisMode::Spectrum;
     let t = render(&app, 80, 24);
     assert!(t.contains("QUEUE · 30"), "{t}");
     assert!(t.contains("NOW PLAYING"));
@@ -157,7 +230,10 @@ fn fullscreen_help_browser_and_small() {
     let mut app = populated();
     app.fullscreen = true;
     let t = render(&app, 80, 24);
-    assert!(t.contains("SPECTRUM") && t.contains("[F] exit"), "{t}");
+    assert!(
+        t.contains("ORBIT") && t.contains("[F] exit") && t.contains('@'),
+        "{t}"
+    );
     assert!(!t.contains("QUEUE"));
 
     let mut app = App::new(Config::default());
@@ -177,6 +253,13 @@ fn fullscreen_help_browser_and_small() {
         t.contains("OPEN") && t.contains("song one.mp3") && t.contains("0 selected"),
         "{t}"
     );
+    // Hint row: 1-cell pad after the border, count right-aligned against the border.
+    for (w, h) in [(110, 32), (80, 24), (50, 15)] {
+        let t = render(&app, w, h);
+        let row = t.lines().find(|l| l.contains("selected")).unwrap();
+        assert!(row.contains("│ [Enter] Play/Open"), "{w}x{h}: {row}");
+        assert!(row.contains("0 selected │"), "{w}x{h}: {row}");
+    }
 
     let t = render(&App::new(Config::default()), 15, 4);
     assert!(t.contains("small"), "{t}");
@@ -186,6 +269,12 @@ fn fullscreen_help_browser_and_small() {
 fn compact_layout() {
     let t = render(&populated(), 60, 15);
     assert!(t.contains("R O O C K") && t.contains("04:03"), "{t}");
+    for (w, h) in [(110, 32), (80, 24), (50, 15)] {
+        let t = render(&populated(), w, h);
+        let rows: Vec<_> = t.lines().collect();
+        let i = rows.iter().position(|l| l.contains("R O O C K")).unwrap();
+        assert!(rows[i + 1].contains("Rust Offline"), "{w}x{h}:\n{t}");
+    }
     assert!(Theme::by_name("monochrome").name == "monochrome");
 }
 
@@ -197,6 +286,53 @@ fn key(c: KeyCode) -> KeyEvent {
 
 fn ch(c: char) -> KeyEvent {
     key(KeyCode::Char(c))
+}
+
+/// QA B1: below 100 cols help is 1 column and must scroll to the last CONTROLS row.
+#[test]
+fn help_scrolls_to_last_row_at_spec_sizes() {
+    use roock::ui::help::{CONTROLS, scroll};
+    let last = "Export M3U8"; // CONTROLS' last row, cut with … at 50 cols
+    assert!(CONTROLS.last().unwrap().1.starts_with(last));
+    for (w, h) in [(80, 24), (50, 15)] {
+        let mut app = App::new(Config::default());
+        app.show_help = true;
+        let t = render(&app, w, h);
+        assert!(
+            t.contains("PLAYBACK") && t.contains("1–") && t.contains("↓ more"),
+            "{t}"
+        );
+        assert!(!t.contains(last), "{w}x{h} fits everything? {t}");
+
+        // Step down with ↓/j/PgDn; extra presses clamp at the end.
+        for k in [key(KeyCode::PageDown), ch('j'), key(KeyCode::Down)].repeat(20) {
+            scroll(&mut app, &k);
+            render(&app, w, h);
+        }
+        let t = render(&app, w, h);
+        assert!(t.contains(last) && t.contains("/51 ↑ "), "{w}x{h}: {t}");
+        assert!(!t.contains("PLAYBACK"));
+
+        // Clamped, so one ↑ scrolls straight away.
+        scroll(&mut app, &ch('k'));
+        let t = render(&app, w, h);
+        assert!(!t.contains(last) && t.contains("/51 ↑↓"), "{t}");
+
+        scroll(&mut app, &key(KeyCode::Home));
+        assert!(render(&app, w, h).contains("PLAYBACK"));
+        scroll(&mut app, &key(KeyCode::End));
+        assert!(render(&app, w, h).contains(last));
+    }
+    // Everything fits at 110x32: no chip, no scrolling.
+    let mut app = App::new(Config::default());
+    app.show_help = true;
+    let t = render(&app, 110, 32);
+    assert!(
+        t.contains("PLAYBACK") && t.contains(last) && !t.contains("/51"),
+        "{t}"
+    );
+    scroll(&mut app, &key(KeyCode::End));
+    assert_eq!(app.help_scroll, 0);
 }
 
 fn names(b: &FileBrowser) -> Vec<String> {
@@ -596,33 +732,57 @@ fn artwork_halfblock_colors_and_aspect() {
 }
 
 #[test]
-fn app_with_artwork_renders() {
+fn embedded_cover_never_changes_layout() {
     let mut app = populated();
-    app.artwork = Some(Arc::new(cover()));
-    for theme in roock::config::THEMES {
-        app.config.theme = theme.to_string();
-        for mode in ART_MODES {
-            app.config.artwork = mode;
-            for (w, h) in [(80, 24), (120, 40)] {
-                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-                term.draw(|f| ui::draw_with_theme(f, &app, &Theme::by_name(theme)))
-                    .unwrap();
-                let buf = term.backend().buffer();
-                // Vinyl placeholder has a few '▀' too; a half-block cover has dozens.
-                let halves = buf.content().iter().filter(|c| c.symbol() == "▀").count();
-                assert_eq!(
-                    halves > 20,
-                    mode == ArtMode::HalfBlock,
-                    "{theme} {mode:?} {w}x{h}"
-                );
-                let t = render(&app, w, h);
-                assert!(t.contains("NOW PLAYING") && t.contains("Track 3"), "{t}");
+    let tagged =
+        roock::library::metadata::read_track(std::path::Path::new("tests/fixtures/sine_cover.mp3"));
+    assert!(tagged.has_cover);
+    app.now_playing = Some(tagged);
+    for focus in [app.focus, Panel::Queue, Panel::Library, Panel::Visualizer] {
+        app.focus = focus;
+        for mode in VisMode::ALL {
+            app.vis_mode = mode;
+            for (w, h) in [(110, 32), (80, 24), (50, 15)] {
+                app.artwork = None;
+                let plain = render(&app, w, h);
+                assert!(!plain.contains("▄▄███"));
+                app.artwork = Some(Arc::new(cover()));
+                assert_eq!(render(&app, w, h), plain);
             }
         }
     }
-    // Off keeps the vinyl placeholder.
-    app.config.artwork = ArtMode::Off;
-    assert!(render(&app, 80, 24).contains('●'));
+}
+
+#[test]
+fn listening_view() {
+    let mut app = populated();
+    app.scanning = None;
+    app.status = None;
+    for (w, h) in [(110, 32), (80, 24), (50, 15)] {
+        let view = render(&app, w, h);
+        for s in [
+            "Track 3",
+            "deroock",
+            "Console Kit",
+            "UP NEXT",
+            "Track 4",
+            "Track 5",
+            "4 / 30",
+            "01:42",
+            "04:03",
+            "Vol 70%",
+        ] {
+            assert!(view.contains(s), "{s}: {view}");
+        }
+        assert!(
+            view.lines()
+                .any(|row| row.chars().skip(w as usize / 2).any(|c| c == '@')),
+            "{view}"
+        );
+        for s in ["QUEUE", "Track 6", "SPECTRUM", "20Hz", "▔", "╭", "▀"] {
+            assert!(!view.contains(s), "{view}");
+        }
+    }
 }
 
 #[test]
@@ -651,13 +811,34 @@ fn every_vis_mode_empty_and_populated() {
 #[ignore]
 fn dump() {
     let mut app = populated();
-    println!("{}", render(&App::new(Config::default()), 80, 24));
-    println!("{}", render(&app, 100, 30));
-    app.artwork = Some(Arc::new(cover()));
-    for mode in [ArtMode::Ascii, ArtMode::Braille] {
-        app.config.artwork = mode;
-        println!("{}", render(&app, 120, 40));
+    app.status = None;
+    app.scanning = None;
+    for (i, (title, artist)) in [
+        ("Midnight City", "M83"),
+        ("Kiara", "Bonobo"),
+        ("Teardrop", "Massive Attack"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let track = &mut app.queue.items[i + 3];
+        track.title = title.to_string();
+        track.artist = Some(artist.to_string());
     }
+    app.queue.items[3].album = Some("Hurry Up, We’re Dreaming".into());
+    app.now_playing = app.queue.current_track().cloned();
+    let mut dsp = roock::dsp::Analyzer::new(&Default::default(), 48000);
+    let pcm: Vec<_> = (0..48000)
+        .flat_map(|i| [0.15 * (i as f32 * std::f32::consts::TAU * 90. / 48000.).sin(); 2])
+        .collect();
+    dsp.push(&pcm);
+    app.vis = dsp.analyze(true).clone();
+    for (w, h) in [(110, 32), (80, 24), (50, 15), (54, 32)] {
+        println!("{w}x{h}\n{}", render(&app, w, h));
+    }
+    app.fullscreen = true;
+    println!("Fullscreen\n{}", render(&app, 110, 32));
+    app.fullscreen = false;
     app.vis_mode = VisMode::Waveform;
     println!("{}", render(&app, 60, 15));
     app.vis_mode = VisMode::Circular;

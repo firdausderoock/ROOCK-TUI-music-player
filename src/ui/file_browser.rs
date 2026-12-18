@@ -8,10 +8,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use super::theme::Theme;
-use super::widgets::{centered, fit, fit_left, human_size, width};
+use super::widgets::{centered, fit, fit_left, human_size, overlay, width};
 use crate::types::is_audio_path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -386,35 +386,27 @@ pub fn render(frame: &mut Frame, area: Rect, b: &FileBrowser, theme: &Theme) {
     if pop.width < 4 || pop.height < 3 {
         return;
     }
-    frame.render_widget(Clear, pop);
     let shown = if b.cwd.as_os_str().is_empty() {
         "Drives".to_string()
     } else {
         b.cwd.display().to_string()
     };
     let title_room = (pop.width as usize).saturating_sub(12);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(theme.fg(theme.accent))
-        .style(theme.base())
-        .title(Line::from(vec![
-            Span::styled(
-                " OPEN ",
-                theme.fg(theme.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{} ", fit_left(&shown, title_room)),
-                theme.fg(theme.fg),
-            ),
-        ]));
-    let inner = block.inner(pop);
-    frame.render_widget(block, pop);
+    let path = format!("{} ", fit_left(&shown, title_room));
+    let title = [
+        (" OPEN ", theme.bold(theme.accent)),
+        (path.as_str(), theme.fg(theme.fg)),
+    ];
+    let inner = overlay(frame.buffer_mut(), pop, &title, theme);
+    if inner.is_empty() {
+        return;
+    }
     let w = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
     if b.filtering || !b.filter.is_empty() {
         let cursor = if b.filtering { "▏" } else { "" };
         lines.push(Line::from(vec![
-            Span::styled(" / ", theme.fg(theme.accent2)),
+            Span::styled(" / ", theme.bold(theme.accent)),
             Span::styled(
                 fit_left(&format!("{}{cursor}", b.filter), w.saturating_sub(3)),
                 theme.fg(theme.fg),
@@ -452,9 +444,9 @@ pub fn render(frame: &mut Frame, area: Rect, b: &FileBrowser, theme: &Theme) {
         let base = if i == b.cursor {
             theme.highlight()
         } else if sel {
-            theme.fg(theme.accent2)
+            theme.bold(theme.accent)
         } else if e.is_dir {
-            theme.fg(theme.accent).add_modifier(Modifier::BOLD)
+            theme.fg(theme.accent2).add_modifier(Modifier::BOLD)
         } else {
             theme.fg(theme.fg)
         };
@@ -480,9 +472,11 @@ pub fn render(frame: &mut Frame, area: Rect, b: &FileBrowser, theme: &Theme) {
     // Footer hints + selection count.
     let count = format!(" {} selected ", b.selected.len());
     let hints = "[Enter] Play/Open [Space] Select [a] Enqueue [A] All [.] Hidden [/] Filter [~] Home [Esc] Close";
+    // §4.8: 1-cell pad on each side; the count's trailing space is the right pad.
+    let hint_w = w.saturating_sub(1 + width(&count));
     let footer = Line::from(vec![
         Span::styled(
-            fit(hints, w.saturating_sub(width(&count))),
+            format!(" {:<hint_w$}", fit(hints, hint_w)),
             theme.fg(theme.dim),
         ),
         Span::styled(count, theme.fg(theme.accent2)),

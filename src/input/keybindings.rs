@@ -48,7 +48,6 @@ pub fn map_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('v' | 'V') => CycleVisualizer,
         KeyCode::Char('f' | 'F') => ToggleFullscreen,
         KeyCode::Char('t' | 'T') => CycleTheme,
-        KeyCode::Char('c' | 'C') => CycleArtwork,
         KeyCode::Char('s' | 'S') => ToggleShuffle,
         KeyCode::Char('r' | 'R') => CycleRepeat,
         KeyCode::Char('d' | 'D') | KeyCode::Delete => RemoveFromQueue,
@@ -84,7 +83,6 @@ pub const ACTION_NAMES: &[(&str, Action)] = &[
     ("visualizer", Action::CycleVisualizer),
     ("fullscreen", Action::ToggleFullscreen),
     ("theme", Action::CycleTheme),
-    ("artwork", Action::CycleArtwork),
     ("shuffle", Action::ToggleShuffle),
     ("repeat", Action::CycleRepeat),
     ("open", Action::OpenBrowser),
@@ -170,6 +168,9 @@ impl Keymap {
         let mut map = Keymap::default();
         let mut warnings = Vec::new();
         for (name, specs) in keys {
+            if name == "artwork" {
+                continue;
+            } // Retired binding in legacy configs.
             let Some(&(_, action)) = ACTION_NAMES.iter().find(|(n, _)| n == name) else {
                 warnings.push(format!("keys.{name}: unknown action"));
                 continue;

@@ -1,0 +1,32 @@
+╭─ ◈ R O O C K ─ Your music. Your terminal. Your rules. ──────────── ▶ PLAYING / ⇄ SHUF / ↻ OFF ─ ● OFFLINE ─╮
+│  LIBRARY                                                        NOW PLAYING                                │
+│╭─ HELP · press ? or Esc to close ─────────────────────────────────────────────────────────────────────────╮│
+││ PLAYBACK                                            Esc                  Close / back                    ││
+││ Space                Play / pause                   q  Ctrl+C            Quit                            ││
+││ x                    Stop                           FILE BROWSER                                         ││
+││ Enter                Play queue item                ↑ k  ↓ j             Move                            ││
+││ n / p                Next / previous                Enter                Play file(s) / open folder      ││
+││ ← h  → l             Seek -5s / +5s                 → l                  Open folder                     ││
+││ Shift+← H  Shift+→ L Seek -30s / +30s               ← h  Backspace       Parent folder                   ││
+││ + =  /  -            Volume up / down               Space                Select / unselect               ││
+││ m                    Mute                           a                    Add selection to queue          ││
+││ s                    Shuffle                        A  Ctrl+A            Select all files                ││
+││ r                    Repeat off/all/one             .                    Show hidden files               ││
+││ QUEUE                                               /                    Filter                          ││
+││ ↑ k  ↓ j             Move cursor                    ~  \                 Home / root (drives)            ││
+││ PgUp PgDn Home End   Page / jump                    Esc q o              Close                           ││
+││ Ctrl+↑ K  Ctrl+↓ J   Move item up / down            LIBRARY (Tab to focus)                               ││
+││ d  Del               Remove from queue              Enter  → l           Open / play list from track     ││
+││ b                    Favorite                       Esc ← h Backspace    Back one level                  ││
+││ VIEW                                                a  A                 Enqueue track / all listed      ││
+││ o                    Open file browser              p                    Add track to playlist           ││
+││ /                    Search                         s                    Sort (All tracks)               ││
+││ v                    Cycle visualizer               /                    Search (Enter keep, Esc close)  ││
+││ f                    Fullscreen visualizer          n  r  x Del          New / rename / delete playlist  ││
+││ t                    Cycle theme                    K  J  D Del          Move / remove playlist item     ││
+├│ c                    Cycle artwork style            w                    Save queue as playlist          │┤
+││ Tab  Shift+Tab       Switch panel                   e  i                 Export M3U8 / import M3U        ││
+││ ?                    Toggle help                                                                         ││
+├╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯┤
+│ › Restored queue (248 tracks)                                                                              │
+╰─ [O] Open [SPACE] Play [TAB] Library [/] Search [?] Help [Q] Quit [V] Visualizer ──────────────────────────╯
