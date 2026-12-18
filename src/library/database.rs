@@ -13,7 +13,7 @@
 //! Rows with `missing = 1` are excluded from every query except `playlist_tracks`,
 //! whose result index must equal the playlist position.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -117,6 +117,110 @@ pub struct Session {
     pub queue: Vec<PathBuf>,
     pub current: Option<usize>,
     pub position_ms: u64,
+}
+
+/// `playlist_duplicates` config: what to do when an add finds duplicates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DupMode {
+    #[default]
+    Ask,
+    /// Skip every duplicate silently.
+    Skip,
+    /// Replace exact duplicates; possible duplicates are skipped (never auto-swap files).
+    Replace,
+}
+
+impl DupMode {
+    pub const NAMES: [&str; 3] = ["ask", "skip", "replace"];
+
+    pub fn parse(s: &str) -> Option<DupMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(DupMode::Ask),
+            "skip" => Some(DupMode::Skip),
+            "replace" => Some(DupMode::Replace),
+            _ => None,
+        }
+    }
+
+    /// Actions for every duplicate of `plan`, or `None` when the user must be asked.
+    pub fn actions(self, plan: &AddPlan) -> Option<Vec<DupAction>> {
+        let pick = |d: &Dup| match (self, d.kind) {
+            (DupMode::Replace, DupKind::Exact) => DupAction::Replace,
+            _ => DupAction::Skip,
+        };
+        match self {
+            DupMode::Ask if !plan.dups.is_empty() => None,
+            _ => Some(plan.dups.iter().map(pick).collect()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DupKind {
+    /// Same file (canonical path).
+    Exact,
+    /// Different file, same normalized title + artist, durations within ±2 s.
+    Possible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DupAction {
+    Skip,
+    /// Exact: move the old entry to the end. Possible: swap the file in place.
+    Replace,
+    /// Possible only: append as a new entry.
+    KeepBoth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dup {
+    /// Index into `AddPlan::tracks`.
+    pub index: usize,
+    pub kind: DupKind,
+    /// Position of the matching playlist entry.
+    pub position: usize,
+}
+
+/// Result of `Library::plan_add`; feed it to `apply_add`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddPlan {
+    pub playlist: i64,
+    /// Batch after in-batch dedupe, in add order.
+    pub tracks: Vec<TrackInfo>,
+    pub dups: Vec<Dup>,
+    /// Tracks dropped because they repeat earlier batch tracks.
+    pub batch_dupes: usize,
+    /// Files the caller already skipped (unsupported, hidden, unreadable); reported only.
+    pub skipped: usize,
+    before: Vec<i64>,
+}
+
+/// One playlist change, restorable once with `Library::undo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub playlist: i64,
+    before: Vec<i64>,
+    after: Vec<i64>,
+}
+
+impl Snapshot {
+    fn new(playlist: i64, before: Vec<i64>, after: Vec<i64>) -> Option<Snapshot> {
+        (before != after).then_some(Snapshot {
+            playlist,
+            before,
+            after,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddReport {
+    pub added: usize,
+    pub skipped: usize,
+    pub replaced: usize,
+    pub removed: usize,
+    /// `None` when nothing changed.
+    pub undo: Option<Snapshot>,
 }
 
 pub struct Library {
@@ -524,6 +628,191 @@ impl Library {
         Ok(ids.len())
     }
 
+    /// Classify `tracks` against playlist `id` without writing. The batch is deduped by
+    /// canonical path first (first occurrence kept); duplicates are listed in batch order.
+    pub fn plan_add(&self, id: i64, tracks: Vec<TrackInfo>) -> Result<AddPlan> {
+        self.playlist_exists(id)?;
+        let before = playlist_ids(&self.conn, id)?;
+        let existing = self.playlist_tracks(id)?;
+        let mut exact: HashMap<PathBuf, usize> = HashMap::new();
+        let mut by_tag: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        for (pos, t) in existing.iter().enumerate() {
+            exact.entry(canonical(&t.path)).or_insert(pos);
+            if let Some(k) = tag_key(t) {
+                by_tag.entry(k).or_default().push(pos);
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut batch = Vec::with_capacity(tracks.len());
+        let mut dups = Vec::new();
+        let mut batch_dupes = 0;
+        for t in tracks {
+            let key = canonical(&t.path);
+            if !seen.insert(key.clone()) {
+                batch_dupes += 1;
+                continue;
+            }
+            let hit = match exact.get(&key) {
+                Some(&pos) => Some((DupKind::Exact, pos)),
+                None => tag_key(&t)
+                    .and_then(|k| by_tag.get(&k))
+                    .and_then(|v| {
+                        v.iter()
+                            .copied()
+                            .find(|&p| close_durations(existing[p].duration, t.duration))
+                    })
+                    .map(|pos| (DupKind::Possible, pos)),
+            };
+            if let Some((kind, position)) = hit {
+                dups.push(Dup {
+                    index: batch.len(),
+                    kind,
+                    position,
+                });
+            }
+            batch.push(t);
+        }
+        Ok(AddPlan {
+            playlist: id,
+            tracks: batch,
+            dups,
+            batch_dupes,
+            skipped: 0,
+            before,
+        })
+    }
+
+    /// Write `plan` in one transaction. `actions[i]` applies to `plan.dups[i]` (missing = skip).
+    /// Fails without changes if the playlist was edited since `plan_add`.
+    pub fn apply_add(&mut self, plan: &AddPlan, actions: &[DupAction]) -> Result<AddReport> {
+        let tx = self.conn.transaction()?;
+        let before = playlist_ids(&tx, plan.playlist)?;
+        if before != plan.before {
+            bail!("playlist changed since the duplicate check; try again");
+        }
+        let ids = ids_in(&tx, &plan.tracks)?;
+        let dup_at: HashMap<usize, (&Dup, DupAction)> = plan
+            .dups
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                (
+                    d.index,
+                    (d, actions.get(i).copied().unwrap_or(DupAction::Skip)),
+                )
+            })
+            .collect();
+        let mut items: Vec<Option<i64>> = before.iter().copied().map(Some).collect();
+        let mut used = HashSet::new();
+        let mut append = Vec::new();
+        let mut r = AddReport {
+            skipped: plan.skipped + plan.batch_dupes,
+            ..Default::default()
+        };
+        for (i, &id) in ids.iter().enumerate() {
+            let Some(&(d, action)) = dup_at.get(&i) else {
+                append.push(id);
+                r.added += 1;
+                continue;
+            };
+            match (d.kind, action) {
+                (_, DupAction::Skip) | (DupKind::Exact, DupAction::KeepBoth) => r.skipped += 1,
+                (DupKind::Exact, DupAction::Replace) => {
+                    if used.insert(d.position) {
+                        items[d.position] = None;
+                        append.push(id);
+                        r.replaced += 1;
+                    } else {
+                        r.skipped += 1;
+                    }
+                }
+                (DupKind::Possible, DupAction::Replace) if used.insert(d.position) => {
+                    items[d.position] = Some(id);
+                    r.replaced += 1;
+                }
+                // Keep both, or an earlier batch track already took this entry: keep both
+                // rather than lose one.
+                (DupKind::Possible, _) => {
+                    append.push(id);
+                    r.added += 1;
+                }
+            }
+        }
+        let after: Vec<i64> = items.into_iter().flatten().chain(append).collect();
+        write_playlist(&tx, plan.playlist, &after)?;
+        tx.commit()?;
+        r.undo = Snapshot::new(plan.playlist, before, after);
+        Ok(r)
+    }
+
+    /// Replace every item of `id` with `tracks` (deduped by canonical path) in one transaction.
+    pub fn replace_playlist(&mut self, id: i64, tracks: &[TrackInfo]) -> Result<AddReport> {
+        self.playlist_exists(id)?;
+        let mut seen = HashSet::new();
+        let batch: Vec<TrackInfo> = tracks
+            .iter()
+            .filter(|t| seen.insert(canonical(&t.path)))
+            .cloned()
+            .collect();
+        let tx = self.conn.transaction()?;
+        let before = playlist_ids(&tx, id)?;
+        let after = ids_in(&tx, &batch)?;
+        write_playlist(&tx, id, &after)?;
+        tx.commit()?;
+        Ok(AddReport {
+            added: after.len(),
+            skipped: tracks.len() - batch.len(),
+            removed: before.len(),
+            undo: Snapshot::new(id, before, after),
+            ..Default::default()
+        })
+    }
+
+    /// Positions of exact duplicates (same canonical path as an earlier item).
+    pub fn duplicate_positions(&self, id: i64) -> Result<Vec<usize>> {
+        let mut seen = HashSet::new();
+        Ok(self
+            .playlist_tracks(id)?
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !seen.insert(canonical(&t.path)))
+            .map(|(i, _)| i)
+            .collect())
+    }
+
+    /// Remove exact duplicates, keeping each file's first occurrence.
+    pub fn remove_duplicates(&mut self, id: i64) -> Result<AddReport> {
+        self.playlist_exists(id)?;
+        let drop: HashSet<usize> = self.duplicate_positions(id)?.into_iter().collect();
+        let tx = self.conn.transaction()?;
+        let before = playlist_ids(&tx, id)?;
+        let after: Vec<i64> = before
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !drop.contains(i))
+            .map(|(_, &t)| t)
+            .collect();
+        write_playlist(&tx, id, &after)?;
+        tx.commit()?;
+        Ok(AddReport {
+            removed: before.len() - after.len(),
+            undo: Snapshot::new(id, before, after),
+            ..Default::default()
+        })
+    }
+
+    /// Restore the item list from before the change in `s`. Refuses if the playlist was
+    /// edited since (its items no longer match the state right after that change).
+    pub fn undo(&mut self, s: &Snapshot) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if playlist_ids(&tx, s.playlist)? != s.after {
+            bail!("playlist changed since");
+        }
+        write_playlist(&tx, s.playlist, &s.before)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn remove_from_playlist(&mut self, id: i64, position: usize) -> Result<()> {
         self.edit_playlist(id, |items| {
             if position >= items.len() {
@@ -770,6 +1059,61 @@ fn valid_name(name: &str) -> Result<&str> {
         bail!("playlist name is empty");
     }
     Ok(name)
+}
+
+/// Track ids for `tracks` in order, inserting unknown (or missing-flagged) paths first.
+fn ids_in(conn: &Connection, tracks: &[TrackInfo]) -> Result<Vec<i64>> {
+    let lookup = |p: &Path| -> Result<Option<(i64, bool)>> {
+        Ok(conn
+            .prepare_cached("SELECT id, missing FROM tracks WHERE path = ?1")?
+            .query_row([path_value(p)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    };
+    let mut fresh = Vec::new();
+    for t in tracks {
+        if !matches!(lookup(&t.path)?, Some((_, false))) {
+            fresh.push(t.clone());
+        }
+    }
+    if !fresh.is_empty() {
+        upsert_in(conn, &fresh)?;
+    }
+    tracks
+        .iter()
+        .map(|t| {
+            lookup(&t.path)?
+                .map(|(id, _)| id)
+                .with_context(|| format!("track not stored: {}", t.path.display()))
+        })
+        .collect()
+}
+
+/// Symlinks and `..` resolved; the path itself when that fails (missing file).
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Trimmed, whitespace-collapsed, lowercased.
+fn norm(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// (title, artist) for possible-duplicate matching; `None` when either is missing.
+fn tag_key(t: &TrackInfo) -> Option<(String, String)> {
+    let title = norm(&t.title);
+    let artist = norm(t.artist.as_deref()?);
+    (!title.is_empty() && !artist.is_empty()).then_some((title, artist))
+}
+
+/// Within ±2 s, or unknown on either side.
+fn close_durations(a: Option<Duration>, b: Option<Duration>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= Duration::from_secs(2),
+        _ => true,
+    }
 }
 
 fn like_escape(s: &str) -> String {

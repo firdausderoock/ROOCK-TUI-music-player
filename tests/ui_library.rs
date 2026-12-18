@@ -336,7 +336,10 @@ fn playlist_crud() {
         assert!(render_lib(&all, 70, 12).contains("1. Mix q"));
         typ(&mut all, &mut db, "1");
         let o = press(&mut all, &mut db, key(KeyCode::Enter));
-        assert_eq!(o, LibOutcome::Status("Added 1 track(s) to 'Mix q'".into()));
+        assert_eq!(
+            o,
+            LibOutcome::Status("✓ 'Mix q' · +1 added · u undo".into())
+        );
     }
     // By new name creates a playlist.
     press(&mut all, &mut db, ch('p'));
@@ -410,7 +413,7 @@ fn save_queue_export_import() {
     let o = lib.handle_key(&key(KeyCode::Enter), &mut db, &queue);
     assert_eq!(
         o,
-        LibOutcome::Status("Saved 3 track(s) to playlist 'Queue snap'".into())
+        LibOutcome::Status("✓ 'Queue snap' · +3 added · u undo".into())
     );
     let pl = &db.playlists().unwrap()[0];
     assert_eq!(pl.tracks, 3);

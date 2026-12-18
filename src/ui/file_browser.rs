@@ -30,6 +30,8 @@ pub enum BrowserOutcome {
     Enqueue(Vec<PathBuf>),
     /// Same, but replace the queue and start playing.
     Replace(Vec<PathBuf>),
+    /// Files and/or directories to add to a playlist (dirs scanned recursively by the app).
+    AddToPlaylist(Vec<PathBuf>),
 }
 
 #[derive(Clone, Debug)]
@@ -152,10 +154,25 @@ impl FileBrowser {
         self.cursor = self.cursor.saturating_add_signed(d).min(n - 1);
     }
 
-    /// Selected paths, or the cursor entry when nothing is selected (never `..`).
+    /// Selected paths (on-screen order, then selections from other folders), or the cursor
+    /// entry when nothing is selected (never `..`).
     fn targets(&self) -> Vec<PathBuf> {
         if !self.selected.is_empty() {
-            return self.selected.iter().cloned().collect();
+            let mut out: Vec<PathBuf> = self
+                .entries
+                .iter()
+                .filter(|e| self.selected.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            let here: BTreeSet<&PathBuf> = out.iter().collect();
+            let rest: Vec<PathBuf> = self
+                .selected
+                .iter()
+                .filter(|p| !here.contains(p))
+                .cloned()
+                .collect();
+            out.extend(rest);
+            return out;
         }
         self.current()
             .filter(|e| e.name != "..")
@@ -234,6 +251,13 @@ impl FileBrowser {
                 self.selected.clear();
                 if !t.is_empty() {
                     return BrowserOutcome::Enqueue(t);
+                }
+            }
+            KeyCode::Char('p') => {
+                let t = self.targets();
+                if !t.is_empty() {
+                    self.selected.clear();
+                    return BrowserOutcome::AddToPlaylist(t);
                 }
             }
             KeyCode::Char('A') => self.select_all(),
@@ -471,7 +495,7 @@ pub fn render(frame: &mut Frame, area: Rect, b: &FileBrowser, theme: &Theme) {
     frame.render_widget(Paragraph::new(lines), inner);
     // Footer hints + selection count.
     let count = format!(" {} selected ", b.selected.len());
-    let hints = "[Enter] Play/Open [Space] Select [a] Enqueue [A] All [.] Hidden [/] Filter [~] Home [Esc] Close";
+    let hints = "[Enter] Play/Open [Space] Select [a] Enqueue [p] Playlist [A] All [.] Hidden [/] Filter [~] Home [Esc] Close";
     // §4.8: 1-cell pad on each side; the count's trailing space is the right pad.
     let hint_w = w.saturating_sub(1 + width(&count));
     let footer = Line::from(vec![

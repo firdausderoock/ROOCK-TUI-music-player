@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::library::database::DupMode;
 use crate::types::{ArtMode, RepeatMode, VisMode};
 
 /// Theme names in `t` cycle order (UI_SPEC §7.1). Aliases are accepted but not cycled.
@@ -51,6 +52,8 @@ pub struct Config {
     pub artwork: ArtMode,
     /// Output device name (substring match, case-insensitive); None = system default.
     pub output_device: Option<String>,
+    /// Duplicates found when adding to a playlist: "ask", "skip" or "replace".
+    pub playlist_duplicates: String,
     /// Extra key bindings: action name -> key specs, e.g. `next = ["ctrl+right"]`.
     /// Kept last: TOML tables must follow plain values.
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
@@ -73,6 +76,7 @@ impl Default for Config {
             last_dir: None,
             artwork: ArtMode::HalfBlock,
             output_device: None,
+            playlist_duplicates: "ask".into(),
             keys: Default::default(),
         }
     }
@@ -117,7 +121,21 @@ impl Config {
         if !self.sensitivity.is_finite() || self.sensitivity <= 0.0 {
             self.sensitivity = d.sensitivity;
         }
+        match DupMode::parse(&self.playlist_duplicates) {
+            Some(m) => self.playlist_duplicates = DupMode::NAMES[m as usize].into(),
+            None => {
+                w.push(format!(
+                    "unknown playlist_duplicates '{}', using {}",
+                    self.playlist_duplicates, d.playlist_duplicates
+                ));
+                self.playlist_duplicates = d.playlist_duplicates.clone();
+            }
+        }
         w
+    }
+
+    pub fn dup_mode(&self) -> DupMode {
+        DupMode::parse(&self.playlist_duplicates).unwrap_or_default()
     }
 
     pub fn load_from(path: &Path) -> (Self, Vec<String>) {
@@ -192,5 +210,17 @@ mod tests {
         std::fs::write(&p, "not toml [[[").unwrap();
         let c = Config::load_from(&p).0;
         assert_eq!(c, Config::default());
+
+        // Old configs lack the key: default ask. Unknown values warn and fall back.
+        assert_eq!(c.dup_mode(), DupMode::Ask);
+        std::fs::write(&p, "playlist_duplicates = ' Replace '\n").unwrap();
+        let (c, w) = Config::load_from(&p);
+        assert_eq!(
+            (c.playlist_duplicates.as_str(), c.dup_mode(), w.len()),
+            ("replace", DupMode::Replace, 0)
+        );
+        std::fs::write(&p, "playlist_duplicates = 'merge'\n").unwrap();
+        let (c, w) = Config::load_from(&p);
+        assert_eq!((c.dup_mode(), w.len()), (DupMode::Ask, 1));
     }
 }

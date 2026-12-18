@@ -186,6 +186,7 @@ struct Run {
     warnings: Vec<String>,
     done: Option<(usize, bool)>,
     progress: usize,
+    skipped: usize,
 }
 
 fn run(paths: &[PathBuf], recursive: bool) -> Run {
@@ -203,6 +204,7 @@ fn run_with(
         warnings: vec![],
         done: None,
         progress: 0,
+        skipped: 0,
     };
     scan_blocking(paths, recursive, cancel, &mut |ev| {
         assert!(r.done.is_none(), "event after Done: {ev:?}");
@@ -214,12 +216,38 @@ fn run_with(
             }
             ScanEvent::Warning(w) => r.warnings.push(w),
             ScanEvent::Progress { .. } => r.progress += 1,
-            ScanEvent::Done { found, cancelled } => r.done = Some((found, cancelled)),
+            ScanEvent::Done {
+                found,
+                cancelled,
+                skipped,
+            } => {
+                r.done = Some((found, cancelled));
+                r.skipped = skipped;
+            }
         }
     });
     let (found, _) = r.done.expect("Done emitted");
     assert_eq!(found, r.files.len());
     r
+}
+
+#[test]
+fn recursive_order_is_natural_folder_by_folder_and_counts_skipped() {
+    let dir = tree();
+    let r = run(&[dir.path().to_path_buf()], true);
+    assert_eq!(
+        names(&r.files, dir.path()),
+        [
+            "2 two.MP3",
+            "10 ten.ogg",
+            "Bjørk – Jóga.flac",
+            "日本語 曲.mp3",
+            "sub/deep a.wav",
+            "sub/inner/deeper.m4a",
+        ]
+    );
+    // notes.txt, cover.jpg, .hidden.mp3, .git, sub/.cache
+    assert_eq!(r.skipped, 5);
 }
 
 fn names(files: &[PathBuf], root: &Path) -> Vec<String> {
@@ -445,7 +473,9 @@ fn async_scan_delivers_done() {
             .expect("event")
         {
             ScanEvent::Batch(b) => files += b.len(),
-            ScanEvent::Done { found, cancelled } => {
+            ScanEvent::Done {
+                found, cancelled, ..
+            } => {
                 assert_eq!((found, cancelled), (6, false));
                 break;
             }
@@ -464,7 +494,9 @@ fn async_scan_cancel_and_drop() {
         .events
         .iter()
         .find_map(|e| match e {
-            ScanEvent::Done { found, cancelled } => Some((found, cancelled)),
+            ScanEvent::Done {
+                found, cancelled, ..
+            } => Some((found, cancelled)),
             _ => None,
         })
         .expect("Done");

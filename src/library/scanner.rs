@@ -25,6 +25,8 @@ pub enum ScanEvent {
     Done {
         found: usize,
         cancelled: bool,
+        /// Unsupported, hidden or unreadable entries passed over.
+        skipped: usize,
     },
 }
 
@@ -66,6 +68,7 @@ pub fn scan(paths: Vec<PathBuf>, recursive: bool) -> ScanHandle {
         let _ = fallback.send(ScanEvent::Done {
             found: 0,
             cancelled: false,
+            skipped: 0,
         });
     }
     ScanHandle { events, cancel }
@@ -86,6 +89,7 @@ pub fn scan_blocking(
         batch: Vec::with_capacity(BATCH),
         visited: 0,
         found: 0,
+        skipped: 0,
     };
     for path in paths {
         if s.cancelled() {
@@ -105,9 +109,13 @@ pub fn scan_blocking(
         }
     }
     s.flush();
-    let (visited, found, cancelled) = (s.visited, s.found, s.cancelled());
+    let (visited, found, cancelled, skipped) = (s.visited, s.found, s.cancelled(), s.skipped);
     (s.emit)(ScanEvent::Progress { visited, found });
-    (s.emit)(ScanEvent::Done { found, cancelled });
+    (s.emit)(ScanEvent::Done {
+        found,
+        cancelled,
+        skipped,
+    });
 }
 
 struct Scanner<'a> {
@@ -117,6 +125,7 @@ struct Scanner<'a> {
     batch: Vec<PathBuf>,
     visited: usize,
     found: usize,
+    skipped: usize,
 }
 
 impl Scanner<'_> {
@@ -155,21 +164,28 @@ impl Scanner<'_> {
     }
 
     fn warn(&mut self, msg: String) {
+        self.skipped += 1;
         tracing::warn!("scan: {msg}");
         (self.emit)(ScanEvent::Warning(msg));
     }
 
     fn walk_dir(&mut self, dir: &Path, recursive: bool) {
-        let mut walk = WalkDir::new(dir)
-            .follow_links(true)
-            .sort_by(|a, b| natural_cmp(a.file_name(), b.file_name()));
+        // Files before subfolders, so each folder's tracks stay together.
+        let mut walk = WalkDir::new(dir).follow_links(true).sort_by(|a, b| {
+            let (da, db) = (a.file_type().is_dir(), b.file_type().is_dir());
+            da.cmp(&db)
+                .then_with(|| natural_cmp(a.file_name(), b.file_name()))
+        });
         if !recursive {
             walk = walk.max_depth(1);
         }
         // The root was passed explicitly, so it is kept even if hidden.
-        let entries = walk
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.is_hidden());
+        let hidden = std::cell::Cell::new(0);
+        let entries = walk.into_iter().filter_entry(|e| {
+            let keep = e.depth() == 0 || !e.is_hidden();
+            hidden.set(hidden.get() + usize::from(!keep));
+            keep
+        });
         for item in entries {
             if self.cancelled() {
                 return;
@@ -177,13 +193,18 @@ impl Scanner<'_> {
             match item {
                 Ok(e) => {
                     self.visit();
-                    if e.depth() > 0 && e.file_type().is_file() && is_audio_path(e.path()) {
-                        self.accept(e.into_path());
+                    if e.depth() > 0 && e.file_type().is_file() {
+                        if is_audio_path(e.path()) {
+                            self.accept(e.into_path());
+                        } else {
+                            self.skipped += 1;
+                        }
                     }
                 }
                 Err(err) => self.warn(describe(&err)),
             }
         }
+        self.skipped += hidden.get();
     }
 }
 

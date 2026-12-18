@@ -66,9 +66,12 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config) -> Self {
+        let mut library = crate::ui::library::LibraryBrowser::default();
+        library.dup_mode = config.dup_mode();
         Self {
             // Saved modes predate the listening view. Only explicit CLI flags override it.
             vis_mode: VisMode::Orbit,
+            library,
             config,
             ..Default::default()
         }
@@ -88,7 +91,11 @@ enum ImportMsg {
     Tracks(Vec<TrackInfo>),
     Progress(usize, usize),
     Warning(String),
-    Done { found: usize, cancelled: bool },
+    Done {
+        found: usize,
+        cancelled: bool,
+        skipped: usize,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +103,8 @@ enum ImportMode {
     Enqueue,
     /// Replace queue; autoplay first track when true.
     Replace(bool),
+    /// Collect tracks, then open the add-to-playlist picker.
+    Playlist,
 }
 
 /// Dropping an `Import` drops `rx`; the worker's next send fails, it drops the
@@ -104,6 +113,8 @@ struct Import {
     rx: Receiver<ImportMsg>,
     mode: ImportMode,
     first_batch: bool,
+    /// Tracks gathered for `ImportMode::Playlist`.
+    collected: Vec<TrackInfo>,
 }
 
 fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
@@ -120,9 +131,15 @@ fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
                     ImportMsg::Progress(visited, found)
                 }
                 scanner::ScanEvent::Warning(w) => ImportMsg::Warning(w),
-                scanner::ScanEvent::Done { found, cancelled } => {
-                    ImportMsg::Done { found, cancelled }
-                }
+                scanner::ScanEvent::Done {
+                    found,
+                    cancelled,
+                    skipped,
+                } => ImportMsg::Done {
+                    found,
+                    cancelled,
+                    skipped,
+                },
             };
             if tx.send(msg).is_err() {
                 handle.cancel();
@@ -193,6 +210,7 @@ impl Runtime {
             rx: spawn_import(paths, recursive),
             mode,
             first_batch: true,
+            collected: Vec::new(),
         });
     }
 
@@ -428,7 +446,26 @@ impl Runtime {
                     self.app.browser = None;
                     self.start_import(paths, true, ImportMode::Replace(true));
                 }
+                BrowserOutcome::AddToPlaylist(paths) => {
+                    self.app.config.last_dir = Some(cwd);
+                    self.app.browser = None;
+                    self.app.status = Some("Esc cancels the scan".into());
+                    self.start_import(paths, true, ImportMode::Playlist);
+                }
             }
+            return;
+        }
+        if key.code == KeyCode::Esc
+            && self
+                .import
+                .as_ref()
+                .is_some_and(|i| i.mode == ImportMode::Playlist)
+            && !self.app.library.is_prompting()
+            && !self.app.library.is_typing()
+        {
+            self.import = None;
+            self.app.scanning = None;
+            self.app.status = Some("Scan cancelled · no change".into());
             return;
         }
         if self.app.show_help {
@@ -573,7 +610,9 @@ impl Runtime {
                     if let Err(e) = self.db.upsert_tracks(&tracks) {
                         tracing::warn!("library upsert: {e:#}");
                     }
-                    if matches!(imp.mode, ImportMode::Replace(_)) && imp.first_batch {
+                    if imp.mode == ImportMode::Playlist {
+                        imp.collected.extend(tracks);
+                    } else if matches!(imp.mode, ImportMode::Replace(_)) && imp.first_batch {
                         self.app.queue.replace(tracks);
                         self.app.queue_cursor = 0;
                         play_first = imp.mode == ImportMode::Replace(true);
@@ -587,14 +626,30 @@ impl Runtime {
                     tracing::warn!("scan: {w}");
                     self.app.status = Some(w);
                 }
-                Ok(ImportMsg::Done { found, cancelled }) => {
-                    self.app.status = Some(if cancelled {
-                        format!("Scan cancelled ({found} tracks)")
-                    } else if found == 0 {
-                        "No playable audio files found".into()
+                Ok(ImportMsg::Done {
+                    found,
+                    cancelled,
+                    skipped,
+                }) => {
+                    if imp.mode == ImportMode::Playlist && !cancelled {
+                        let tracks = std::mem::take(&mut imp.collected);
+                        self.app.fullscreen = false;
+                        self.app.focus = Panel::Library;
+                        self.app.status = None;
+                        if let LibOutcome::Status(s) =
+                            self.app.library.begin_add(tracks, skipped, &self.db)
+                        {
+                            self.app.status = Some(s);
+                        }
                     } else {
-                        format!("Added {found} track(s)")
-                    });
+                        self.app.status = Some(if cancelled {
+                            format!("Scan cancelled ({found} tracks)")
+                        } else if found == 0 {
+                            "No playable audio files found".into()
+                        } else {
+                            format!("Added {found} track(s)")
+                        });
+                    }
                     done = true;
                     break;
                 }
@@ -870,11 +925,7 @@ mod tests {
         let mut rt = headless();
         // Stale row from a cover-less read must be overwritten, not kept.
         rt.db.upsert_tracks(&[metadata::queue_track(&fx)]).unwrap();
-        rt.import = Some(Import {
-            rx: spawn_import(vec![fx], false),
-            mode: ImportMode::Enqueue,
-            first_batch: true,
-        });
+        rt.start_import(vec![fx], false, ImportMode::Enqueue);
         let deadline = Instant::now() + Duration::from_secs(10);
         while rt.import.is_some() {
             assert!(Instant::now() < deadline, "import timed out");
@@ -887,5 +938,77 @@ mod tests {
             .find(|t| t.path.ends_with("sine_cover.mp3"))
             .expect("imported row");
         assert!(row.has_cover);
+    }
+
+    fn key(rt: &mut Runtime, code: KeyCode) {
+        rt.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn wait_import(rt: &mut Runtime) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.import.is_some() {
+            assert!(Instant::now() < deadline, "import timed out");
+            rt.poll_import();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Folder tree from the committed fixtures: `10.wav`, `2.wav`, `sub/1.wav`, `.hid/x.wav`,
+    /// `notes.txt`.
+    fn folder() -> tempfile::TempDir {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sine.wav");
+        let t = tempfile::Builder::new().prefix("roock").tempdir().unwrap();
+        for p in ["10.wav", "2.wav", "sub/1.wav", ".hid/x.wav"] {
+            let dst = t.path().join(p);
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            std::fs::copy(&src, dst).unwrap();
+        }
+        std::fs::write(t.path().join("notes.txt"), "x").unwrap();
+        t
+    }
+
+    #[test]
+    fn browser_folder_to_playlist() {
+        let t = folder();
+        let mut rt = headless();
+        rt.app.browser = Some(FileBrowser::new(t.path().into(), false));
+        key(&mut rt, KeyCode::Char('h'));
+        let b = rt.app.browser.as_mut().unwrap();
+        assert_eq!(b.current().map(|e| e.path.as_path()), Some(t.path()));
+        key(&mut rt, KeyCode::Char('p'));
+        assert!(rt.app.browser.is_none());
+        assert!(rt.import.is_some(), "folder scan runs in the background");
+        wait_import(&mut rt);
+        assert_eq!(rt.app.focus, Panel::Library);
+        assert!(rt.app.library.is_prompting(), "picker opens after the scan");
+        for c in "Mix".chars() {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        key(&mut rt, KeyCode::Enter);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("✓ 'Mix' · +3 added · 2 skipped · u undo")
+        );
+        let id = rt.db.playlists().unwrap()[0].id;
+        let names: Vec<PathBuf> = rt
+            .db
+            .playlist_tracks(id)
+            .unwrap()
+            .iter()
+            .map(|x| x.path.strip_prefix(t.path()).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(names, ["2.wav", "10.wav", "sub/1.wav"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn esc_cancels_playlist_scan() {
+        let t = folder();
+        let mut rt = headless();
+        rt.start_import(vec![t.path().into()], true, ImportMode::Playlist);
+        key(&mut rt, KeyCode::Esc);
+        assert!(rt.import.is_none());
+        assert_eq!(rt.app.status.as_deref(), Some("Scan cancelled · no change"));
+        assert!(!rt.app.library.is_prompting());
+        assert!(rt.db.playlists().unwrap().is_empty());
     }
 }

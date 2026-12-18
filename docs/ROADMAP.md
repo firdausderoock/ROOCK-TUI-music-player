@@ -20,7 +20,7 @@ Plans change; this list shows direction, not dates.
 
 ## v0.3 — Better library
 
-- [ ] Add a whole folder to a playlist
+- [x] Add a whole folder to a playlist
 - [ ] Rescan or watch a folder for new songs
 - [ ] Theme picker with live preview
 - [ ] Gapless playback

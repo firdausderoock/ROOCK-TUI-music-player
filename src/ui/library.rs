@@ -36,7 +36,9 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::library::database::{Library, PlaylistRow, SortKey};
+use crate::library::database::{
+    AddPlan, AddReport, DupAction, DupKind, DupMode, Library, PlaylistRow, Snapshot, SortKey,
+};
 use crate::library::playlist;
 use crate::types::TrackInfo;
 use crate::ui::theme::Theme;
@@ -46,6 +48,8 @@ use crate::ui::widgets::{fit, fit_left, fmt_dur, put, width};
 pub const SEARCH_LIMIT: usize = 500;
 /// Tracks shown in the Recent view.
 pub const RECENT_LIMIT: usize = 100;
+/// Adds larger than this ask y/n first.
+pub const CONFIRM_OVER: usize = 200;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibraryView {
@@ -169,7 +173,25 @@ enum PromptKind {
     SaveQueue,
     Export(i64),
     Import,
-    AddTo(Vec<TrackInfo>, Vec<PlaylistRow>),
+    /// Tracks to add, playlists to pick from, files already skipped by the caller.
+    AddTo(Vec<TrackInfo>, Vec<PlaylistRow>, usize),
+    /// Large batch: y/n before writing.
+    ConfirmAdd(Box<AddPlan>, String),
+    Dups(Box<DupReview>),
+    /// `w` named an existing playlist: append / replace / cancel.
+    SaveExisting(i64, String),
+    ReplaceAll(i64, String),
+    RemoveDups(i64, String, usize),
+}
+
+/// Duplicate prompt state. `actions[i]` belongs to `plan.dups[i]`.
+#[derive(Clone, Debug)]
+struct DupReview {
+    plan: AddPlan,
+    name: String,
+    actions: Vec<DupAction>,
+    review: bool,
+    cursor: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -187,8 +209,43 @@ impl Prompt {
             PromptKind::SaveQueue => "Save queue as playlist: ".into(),
             PromptKind::Export(_) => "Export M3U8 to: ".into(),
             PromptKind::Import => "Import M3U/M3U8 from: ".into(),
-            PromptKind::AddTo(..) => "Add to playlist # or new name: ".into(),
+            PromptKind::AddTo(t, ..) if t.len() == 1 => "Add to playlist # or new name: ".into(),
+            PromptKind::AddTo(t, ..) => format!("Add {} tracks to # or new name: ", t.len()),
+            PromptKind::ConfirmAdd(plan, name) => {
+                format!("Add {} tracks to '{name}'? (y/n) ", plan.tracks.len())
+            }
+            PromptKind::Dups(d) => {
+                let exact = d.plan.dups.iter().filter(|x| x.kind == DupKind::Exact);
+                let exact = exact.count();
+                let possible = d.plan.dups.len() - exact;
+                format!(
+                    "Duplicates in '{}': {exact} same file · {possible} similar",
+                    d.name
+                )
+            }
+            PromptKind::SaveExisting(_, name) => {
+                format!("'{name}' exists: a append · r replace · Esc cancel ")
+            }
+            PromptKind::ReplaceAll(_, name) => {
+                format!("Replace every track in '{name}' with the queue? (y/n) ")
+            }
+            PromptKind::RemoveDups(_, name, n) => {
+                format!("Remove {n} duplicate(s) from '{name}'? (y/n) ")
+            }
         }
+    }
+
+    /// Prompts that take typed text (the rest are single-key choices).
+    fn typed(&self) -> bool {
+        matches!(
+            self.kind,
+            PromptKind::NewPlaylist
+                | PromptKind::Rename(_)
+                | PromptKind::SaveQueue
+                | PromptKind::Export(_)
+                | PromptKind::Import
+                | PromptKind::AddTo(..)
+        )
     }
 }
 
@@ -219,6 +276,12 @@ pub struct LibraryBrowser {
     /// Cursor before the search opened, restored on close.
     saved_cursor: Option<usize>,
     prompt: Option<Prompt>,
+    /// `playlist_duplicates` config, set by the app.
+    pub dup_mode: DupMode,
+    /// Marked tracks of the current list (cleared when the list changes).
+    marks: HashSet<PathBuf>,
+    /// Last playlist change made by the add flow or remove-duplicates, for `u`.
+    undo: Option<(Snapshot, String)>,
 }
 
 /// Printable char of a key, ignoring Ctrl/Alt chords.
@@ -380,6 +443,26 @@ impl LibraryBrowser {
         db: &mut Library,
         queue: &[TrackInfo],
     ) -> LibOutcome {
+        let list = self.list_id();
+        let out = self.dispatch(key, db, queue);
+        if self.list_id() != list {
+            self.marks.clear();
+        }
+        out
+    }
+
+    /// Identity of the listed tracks; marks only make sense within one list.
+    fn list_id(&self) -> (LibraryView, Level, Option<String>, Option<String>) {
+        let group = self.group.as_ref().map(Group::name);
+        (self.view, self.level, group, self.results_for.clone())
+    }
+
+    /// Number of marked tracks in the current list.
+    pub fn marked(&self) -> usize {
+        self.marks.len()
+    }
+
+    fn dispatch(&mut self, key: &KeyEvent, db: &mut Library, queue: &[TrackInfo]) -> LibOutcome {
         if key.kind == KeyEventKind::Release {
             return LibOutcome::None;
         }
@@ -414,6 +497,9 @@ impl LibraryBrowser {
                 self.search = Some(String::new());
             }
             return LibOutcome::None;
+        }
+        if key.code == KeyCode::Char('u') {
+            return self.undo(db);
         }
         if self.search.is_some() {
             return match key.code {
@@ -567,26 +653,43 @@ impl LibraryBrowser {
                     _ => LibOutcome::None,
                 }
             }
-            _ if playlists => self.playlist_common(key, queue),
+            _ if playlists => self.playlist_common(key, db, queue),
             _ => LibOutcome::Unhandled,
         }
     }
 
-    /// `w` save queue, `e` export, `i` import (playlists list and inside a playlist).
-    fn playlist_common(&mut self, key: &KeyEvent, queue: &[TrackInfo]) -> LibOutcome {
+    /// Name of the playlist `playlist_id` points at.
+    fn playlist_name(&self) -> String {
+        match (&self.group, self.groups.get(self.cursor)) {
+            (Some(Group::Playlist { name, .. }), _) if self.level == Level::Tracks => name.clone(),
+            (_, Some(g)) => g.group.name(),
+            _ => "playlist".into(),
+        }
+    }
+
+    /// `w` save queue, `e` export, `i` import, `U` remove duplicates (playlists list and
+    /// inside a playlist).
+    fn playlist_common(&mut self, key: &KeyEvent, db: &Library, queue: &[TrackInfo]) -> LibOutcome {
         match key.code {
             KeyCode::Char('w') if queue.is_empty() => LibOutcome::Status("Queue is empty".into()),
             KeyCode::Char('w') => self.open_prompt(PromptKind::SaveQueue, String::new()),
+            KeyCode::Char('U') => match self.playlist_id() {
+                Some(id) => {
+                    let name = self.playlist_name();
+                    match db.duplicate_positions(id) {
+                        Ok(d) if d.is_empty() => {
+                            LibOutcome::Status(format!("No duplicates in '{name}'"))
+                        }
+                        Ok(d) => self
+                            .open_prompt(PromptKind::RemoveDups(id, name, d.len()), String::new()),
+                        Err(e) => LibOutcome::Status(format!("Error: {e:#}")),
+                    }
+                }
+                None => LibOutcome::None,
+            },
             KeyCode::Char('e') => match self.playlist_id() {
                 Some(id) => {
-                    let name = match (&self.group, self.groups.get(self.cursor)) {
-                        (Some(Group::Playlist { name, .. }), _) if self.level == Level::Tracks => {
-                            name.clone()
-                        }
-                        (_, Some(g)) => g.group.name(),
-                        _ => "playlist".into(),
-                    };
-                    let path = default_export_path(&name);
+                    let path = default_export_path(&self.playlist_name());
                     self.open_prompt(PromptKind::Export(id), path.display().to_string())
                 }
                 None => LibOutcome::None,
@@ -618,15 +721,139 @@ impl LibraryBrowser {
                 LibOutcome::Enqueue(self.tracks.clone())
             }
             KeyCode::Char('A') => LibOutcome::None,
-            KeyCode::Char('p') => match sel {
-                Some(t) => match db.playlists() {
-                    Ok(rows) => self.open_prompt(PromptKind::AddTo(vec![t], rows), String::new()),
-                    Err(e) => LibOutcome::Status(format!("Error: {e:#}")),
-                },
-                None => LibOutcome::None,
-            },
+            KeyCode::Char('p') => {
+                let marked = self.marked_tracks();
+                match (marked.is_empty(), sel) {
+                    (false, _) => self.begin_add(marked, 0, db),
+                    (true, Some(t)) => self.begin_add(vec![t], 0, db),
+                    (true, None) => LibOutcome::None,
+                }
+            }
+            KeyCode::Char('P') if !self.tracks.is_empty() => {
+                self.begin_add(self.tracks.clone(), 0, db)
+            }
+            KeyCode::Char('P') => LibOutcome::None,
+            KeyCode::Char('c') | KeyCode::Insert => {
+                if let Some(t) = sel {
+                    if !self.marks.remove(&t.path) {
+                        self.marks.insert(t.path);
+                    }
+                    self.set_cursor(self.cursor + 1);
+                }
+                LibOutcome::None
+            }
             _ => return None,
         })
+    }
+
+    /// Marked tracks in on-screen order.
+    fn marked_tracks(&self) -> Vec<TrackInfo> {
+        self.tracks
+            .iter()
+            .filter(|t| self.marks.contains(&t.path))
+            .cloned()
+            .collect()
+    }
+
+    /// Open the playlist picker for `tracks` (in add order). `skipped` = files the caller
+    /// already passed over, reported in the final status.
+    pub fn begin_add(
+        &mut self,
+        tracks: Vec<TrackInfo>,
+        skipped: usize,
+        db: &Library,
+    ) -> LibOutcome {
+        if tracks.is_empty() {
+            return LibOutcome::Status(format!("No tracks to add · {skipped} skipped"));
+        }
+        match db.playlists() {
+            Ok(rows) => self.open_prompt(PromptKind::AddTo(tracks, rows, skipped), String::new()),
+            Err(e) => LibOutcome::Status(format!("Error: {e:#}")),
+        }
+    }
+
+    /// Plan an add, then confirm (large batches) and resolve duplicates before writing.
+    fn plan_add(
+        &mut self,
+        db: &mut Library,
+        id: i64,
+        name: String,
+        tracks: Vec<TrackInfo>,
+        skipped: usize,
+    ) -> Result<LibOutcome> {
+        let mut plan = db.plan_add(id, tracks)?;
+        plan.skipped = skipped;
+        if plan.tracks.len() > CONFIRM_OVER {
+            return Ok(
+                self.open_prompt(PromptKind::ConfirmAdd(Box::new(plan), name), String::new())
+            );
+        }
+        self.resolve(db, plan, name)
+    }
+
+    fn resolve(&mut self, db: &mut Library, plan: AddPlan, name: String) -> Result<LibOutcome> {
+        match self.dup_mode.actions(&plan) {
+            Some(actions) => self.apply(db, &plan, &actions, name),
+            None => {
+                let review = DupReview {
+                    actions: vec![DupAction::Skip; plan.dups.len()],
+                    plan,
+                    name,
+                    review: false,
+                    cursor: 0,
+                };
+                Ok(self.open_prompt(PromptKind::Dups(Box::new(review)), String::new()))
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        db: &mut Library,
+        plan: &AddPlan,
+        actions: &[DupAction],
+        name: String,
+    ) -> Result<LibOutcome> {
+        let r = db.apply_add(plan, actions)?;
+        self.marks.clear();
+        Ok(self.finish(r, name))
+    }
+
+    /// Status line for a finished change; remembers it for `u`.
+    fn finish(&mut self, r: AddReport, name: String) -> LibOutcome {
+        let mut s = format!("✓ '{name}'");
+        if r.added > 0 || r.removed == 0 {
+            s.push_str(&format!(" · +{} added", r.added));
+        }
+        if r.removed > 0 {
+            s.push_str(&format!(" · −{} removed", r.removed));
+        }
+        if r.skipped > 0 {
+            s.push_str(&format!(" · {} skipped", r.skipped));
+        }
+        if r.replaced > 0 {
+            s.push_str(&format!(" · {} replaced", r.replaced));
+        }
+        match r.undo {
+            Some(snap) => {
+                self.undo = Some((snap, name));
+                s.push_str(" · u undo");
+            }
+            None => s.push_str(" · no change"),
+        }
+        LibOutcome::Status(s)
+    }
+
+    fn undo(&mut self, db: &mut Library) -> LibOutcome {
+        let Some((snap, name)) = self.undo.take() else {
+            return LibOutcome::Status("Nothing to undo".into());
+        };
+        let r = db.undo(&snap);
+        self.refresh(db);
+        match r {
+            Ok(()) => LibOutcome::Status(format!("Undone: '{name}' restored")),
+            Err(e) => LibOutcome::Status(format!("Cannot undo: {e:#}")),
+        }
     }
 
     fn tracks_key(&mut self, key: &KeyEvent, db: &mut Library, queue: &[TrackInfo]) -> LibOutcome {
@@ -682,38 +909,23 @@ impl LibraryBrowser {
                     Err(e) => LibOutcome::Status(format!("Move failed: {e:#}")),
                 }
             }
-            _ if pl.is_some() => self.playlist_common(key, queue),
+            _ if pl.is_some() => self.playlist_common(key, db, queue),
             _ => LibOutcome::Unhandled,
         }
     }
 
     fn prompt_key(&mut self, key: &KeyEvent, db: &mut Library, queue: &[TrackInfo]) -> LibOutcome {
+        let Some(p) = self.prompt.as_ref() else {
+            return LibOutcome::None;
+        };
+        if !p.typed() {
+            let r = self.choice_key(key, db, queue);
+            self.refresh(db);
+            return r.unwrap_or_else(|e| LibOutcome::Status(format!("Error: {e:#}")));
+        }
         let Some(p) = self.prompt.as_mut() else {
             return LibOutcome::None;
         };
-        if let PromptKind::Delete(id, name) = &p.kind {
-            let (id, name) = (*id, name.clone());
-            return match printable(key) {
-                Some('y' | 'Y') => {
-                    self.prompt = None;
-                    let r = db.delete_playlist(id);
-                    self.refresh(db);
-                    match r {
-                        Ok(()) => LibOutcome::Status(format!("Deleted playlist '{name}'")),
-                        Err(e) => LibOutcome::Status(format!("Delete failed: {e:#}")),
-                    }
-                }
-                Some('n' | 'N') => {
-                    self.prompt = None;
-                    LibOutcome::None
-                }
-                _ if key.code == KeyCode::Esc => {
-                    self.prompt = None;
-                    LibOutcome::None
-                }
-                _ => LibOutcome::None,
-            };
-        }
         match key.code {
             KeyCode::Esc => {
                 self.prompt = None;
@@ -740,6 +952,103 @@ impl LibraryBrowser {
         }
     }
 
+    /// Single-key prompts (y/n confirms, append/replace, duplicates). Every key is consumed.
+    fn choice_key(
+        &mut self,
+        key: &KeyEvent,
+        db: &mut Library,
+        queue: &[TrackInfo],
+    ) -> Result<LibOutcome> {
+        let Some(p) = self.prompt.take() else {
+            return Ok(LibOutcome::None);
+        };
+        let c = printable(key).map(|c| c.to_ascii_lowercase());
+        let esc = key.code == KeyCode::Esc;
+        let yes = c == Some('y');
+        let no = esc || c == Some('n');
+        match p.kind {
+            PromptKind::Delete(id, name) if yes => {
+                db.delete_playlist(id)?;
+                if self.undo.as_ref().is_some_and(|(s, _)| s.playlist == id) {
+                    self.undo = None;
+                }
+                Ok(LibOutcome::Status(format!("Deleted playlist '{name}'")))
+            }
+            PromptKind::ConfirmAdd(plan, name) if yes => self.resolve(db, *plan, name),
+            PromptKind::ReplaceAll(id, name) if yes => {
+                let r = db.replace_playlist(id, queue)?;
+                Ok(self.finish(r, name))
+            }
+            PromptKind::RemoveDups(id, name, _) if yes => {
+                let r = db.remove_duplicates(id)?;
+                Ok(self.finish(r, name))
+            }
+            PromptKind::Delete(..)
+            | PromptKind::ConfirmAdd(..)
+            | PromptKind::ReplaceAll(..)
+            | PromptKind::RemoveDups(..)
+                if no =>
+            {
+                Ok(LibOutcome::None)
+            }
+            PromptKind::SaveExisting(id, name) if c == Some('a') => {
+                self.plan_add(db, id, name, queue.to_vec(), 0)
+            }
+            PromptKind::SaveExisting(id, name) if c == Some('r') => {
+                Ok(self.open_prompt(PromptKind::ReplaceAll(id, name), String::new()))
+            }
+            PromptKind::SaveExisting(..) if esc || c == Some('c') => Ok(LibOutcome::None),
+            PromptKind::Dups(d) => self.dups_key(key, db, d),
+            kind => {
+                self.prompt = Some(Prompt {
+                    kind,
+                    input: p.input,
+                });
+                Ok(LibOutcome::None)
+            }
+        }
+    }
+
+    /// Duplicate prompt: Enter/s skip all, r replace all, e review each, Esc cancel. In review:
+    /// ↑↓ move, s skip, r replace, b keep both (similar only), Enter apply.
+    fn dups_key(
+        &mut self,
+        key: &KeyEvent,
+        db: &mut Library,
+        mut d: Box<DupReview>,
+    ) -> Result<LibOutcome> {
+        let n = d.plan.dups.len();
+        let c = printable(key).map(|c| c.to_ascii_lowercase());
+        match (key.code, c) {
+            (KeyCode::Esc, _) => return Ok(LibOutcome::Status("Add cancelled · no change".into())),
+            (KeyCode::Up, _) | (_, Some('k')) => d.cursor = d.cursor.saturating_sub(1),
+            (KeyCode::Down, _) | (_, Some('j')) => d.cursor = (d.cursor + 1).min(n - 1),
+            (KeyCode::PageUp, _) => d.cursor = d.cursor.saturating_sub(10),
+            (KeyCode::PageDown, _) => d.cursor = (d.cursor + 10).min(n - 1),
+            (KeyCode::Enter, _) if d.review => {
+                return self.apply(db, &d.plan, &d.actions, d.name);
+            }
+            (KeyCode::Enter, _) | (_, Some('s')) if !d.review => {
+                return self.apply(db, &d.plan, &[], d.name);
+            }
+            (_, Some('r')) if !d.review => {
+                return self.apply(db, &d.plan, &vec![DupAction::Replace; n], d.name);
+            }
+            (_, Some('e')) if !d.review => d.review = true,
+            (_, Some('s')) => d.actions[d.cursor] = DupAction::Skip,
+            (_, Some('r')) => d.actions[d.cursor] = DupAction::Replace,
+            (_, Some('b')) if d.plan.dups[d.cursor].kind == DupKind::Possible => {
+                d.actions[d.cursor] = DupAction::KeepBoth;
+            }
+            _ => {}
+        }
+        self.prompt = Some(Prompt {
+            kind: PromptKind::Dups(d),
+            input: String::new(),
+        });
+        Ok(LibOutcome::None)
+    }
+
     fn submit(&mut self, p: Prompt, db: &mut Library, queue: &[TrackInfo]) -> LibOutcome {
         let input = p.input.trim().to_owned();
         let r: Result<LibOutcome> = (|| {
@@ -752,12 +1061,18 @@ impl LibraryBrowser {
                     db.rename_playlist(id, &input)?;
                     LibOutcome::Status(format!("Renamed playlist to '{input}'"))
                 }
-                PromptKind::Delete(..) => LibOutcome::None,
                 PromptKind::SaveQueue => {
-                    let id = db.create_playlist(&input)?;
-                    let paths: Vec<PathBuf> = queue.iter().map(|t| t.path.clone()).collect();
-                    let n = db.add_to_playlist(id, &paths)?;
-                    LibOutcome::Status(format!("Saved {n} track(s) to playlist '{input}'"))
+                    let rows = db.playlists()?;
+                    match find_playlist(&rows, &input) {
+                        Some(r) => self.open_prompt(
+                            PromptKind::SaveExisting(r.id, r.name.clone()),
+                            String::new(),
+                        ),
+                        None => {
+                            let id = db.create_playlist(&input)?;
+                            self.plan_add(db, id, input, queue.to_vec(), 0)?
+                        }
+                    }
                 }
                 PromptKind::Export(id) => {
                     let path = expand_tilde(&input);
@@ -784,13 +1099,13 @@ impl LibraryBrowser {
                         LibOutcome::ImportPaths(paths)
                     }
                 }
-                PromptKind::AddTo(tracks, rows) => {
+                PromptKind::AddTo(tracks, rows, skipped) => {
                     let picked = input
                         .parse::<usize>()
                         .ok()
                         .and_then(|n| n.checked_sub(1))
                         .and_then(|i| rows.get(i))
-                        .or_else(|| rows.iter().find(|r| r.name.eq_ignore_ascii_case(&input)));
+                        .or_else(|| find_playlist(&rows, &input));
                     let (id, name) = match picked {
                         Some(r) => (r.id, r.name.clone()),
                         None if input.parse::<usize>().is_ok() => {
@@ -798,14 +1113,23 @@ impl LibraryBrowser {
                         }
                         None => (db.create_playlist(&input)?, input.clone()),
                     };
-                    let paths: Vec<PathBuf> = tracks.iter().map(|t| t.path.clone()).collect();
-                    let n = db.add_to_playlist(id, &paths)?;
-                    LibOutcome::Status(format!("Added {n} track(s) to '{name}'"))
+                    self.plan_add(db, id, name, tracks, skipped)?
                 }
+                PromptKind::Delete(..)
+                | PromptKind::ConfirmAdd(..)
+                | PromptKind::Dups(..)
+                | PromptKind::SaveExisting(..)
+                | PromptKind::ReplaceAll(..)
+                | PromptKind::RemoveDups(..) => LibOutcome::None,
             })
         })();
         r.unwrap_or_else(|e| LibOutcome::Status(format!("Error: {e:#}")))
     }
+}
+
+fn find_playlist<'a>(rows: &'a [PlaylistRow], name: &str) -> Option<&'a PlaylistRow> {
+    rows.iter()
+        .find(|r| r.name.eq_ignore_ascii_case(name.trim()))
 }
 
 fn load_groups(view: LibraryView, db: &Library) -> Result<Vec<GroupRow>> {
@@ -916,8 +1240,12 @@ fn cell(s: &str, w: usize) -> String {
     format!("{s}{}", " ".repeat(pad))
 }
 
-fn track_row(t: &TrackInfo, fav: bool, w: usize) -> String {
-    let mark = if fav { "♥ " } else { "  " };
+fn track_row(t: &TrackInfo, fav: bool, marked: bool, w: usize) -> String {
+    let mark = match (marked, fav) {
+        (true, _) => "✓ ",
+        (false, true) => "♥ ",
+        (false, false) => "  ",
+    };
     let dur = format!("{:>5}", t.duration.map(fmt_dur).unwrap_or_default());
     let room = w.saturating_sub(2 + width(&dur) + 1);
     let artist = t.artist.as_deref().unwrap_or("");
@@ -938,6 +1266,56 @@ fn track_row(t: &TrackInfo, fav: bool, w: usize) -> String {
         cell(&t.title, room)
     };
     format!("{mark}{cols} {dur}")
+}
+
+/// Duplicate prompt body: key hints, then one row per duplicate (title · artist, kind,
+/// existing position, chosen action in review), scrolled to keep the cursor visible.
+fn dup_lines(d: &DupReview, w: usize, h: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let hints: [&str; 2] = if d.review {
+        [
+            "↑↓ move · s skip · r replace · b keep both · Enter apply · Esc cancel",
+            "s skip · r repl · b both · ⏎ apply · Esc",
+        ]
+    } else {
+        [
+            "Enter skip all · r replace all · e review each · Esc cancel",
+            "⏎ skip all · r replace all · e review · Esc",
+        ]
+    };
+    let hint = if width(hints[0]) <= w {
+        hints[0]
+    } else {
+        hints[1]
+    };
+    let mut lines = vec![Line::styled(fit(hint, w), theme.fg(theme.dim))];
+    let room = h.saturating_sub(1);
+    if room == 0 {
+        return lines;
+    }
+    let off = d.cursor.saturating_sub(room - 1);
+    for (i, dup) in d.plan.dups.iter().enumerate().skip(off).take(room) {
+        let t = &d.plan.tracks[dup.index];
+        let kind = match dup.kind {
+            DupKind::Exact => "same file",
+            DupKind::Possible => "similar",
+        };
+        let mut right = format!("{kind} #{}", dup.position + 1);
+        if d.review {
+            right.push_str(match d.actions.get(i) {
+                Some(DupAction::Replace) => " · replace",
+                Some(DupAction::KeepBoth) => " · keep both",
+                _ => " · skip",
+            });
+        }
+        let left = format!("{} · {}", t.title, t.artist.as_deref().unwrap_or("?"));
+        let style = if i == d.cursor {
+            theme.highlight()
+        } else {
+            theme.fg(theme.fg)
+        };
+        lines.push(Line::styled(row(&left, &right, w), style));
+    }
+    lines
 }
 
 fn empty_text(lib: &LibraryBrowser) -> &'static str {
@@ -973,6 +1351,9 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     };
     if let Some(n) = count {
         title.push_str(&format!(" · {n}"));
+    }
+    if !lib.marks.is_empty() {
+        title.push_str(&format!(" · ✓ {} marked", lib.marks.len()));
     }
     let sort =
         (lib.search.is_none() && lib.level == Level::Tracks && lib.view == LibraryView::AllTracks)
@@ -1021,8 +1402,9 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     }
     if let Some(p) = &lib.prompt {
         let label = p.label();
+        let caret = if p.typed() { "▏" } else { "" };
         let input = fit_left(
-            &format!("{}▏", p.input),
+            &format!("{}{caret}", p.input),
             w.saturating_sub(width(&label)).max(1),
         );
         bottom.push(Line::from(vec![
@@ -1067,7 +1449,14 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     };
     let rows: Vec<String> = match &lib.prompt {
         Some(Prompt {
-            kind: PromptKind::AddTo(_, pl),
+            kind: PromptKind::Dups(d),
+            ..
+        }) => {
+            frame.render_widget(Paragraph::new(dup_lines(d, w, list_h, theme)), list);
+            return;
+        }
+        Some(Prompt {
+            kind: PromptKind::AddTo(_, pl, _),
             ..
         }) => {
             let lines: Vec<Line> = if pl.is_empty() {
@@ -1098,7 +1487,10 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
         _ if lib.search.is_some() || lib.level == Level::Tracks => lib
             .tracks
             .iter()
-            .map(|t| track_row(t, lib.favs.contains(&t.path), w))
+            .map(|t| {
+                let marked = lib.marks.contains(&t.path);
+                track_row(t, lib.favs.contains(&t.path), marked, w)
+            })
             .collect(),
         _ if lib.level == Level::Groups => lib
             .groups
@@ -1129,9 +1521,17 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     } else {
         let cursor = lib.cursor.min(rows.len() - 1);
         let off = cursor.saturating_sub(list_h - 1);
+        let tracks = lib.search.is_some() || lib.level == Level::Tracks;
         for (i, r) in rows.into_iter().enumerate().skip(off).take(list_h) {
+            let marked = tracks
+                && lib
+                    .tracks
+                    .get(i)
+                    .is_some_and(|t| lib.marks.contains(&t.path));
             let style = if i == cursor && focused {
                 theme.highlight()
+            } else if marked {
+                theme.bold(theme.accent)
             } else {
                 theme.fg(theme.fg)
             };

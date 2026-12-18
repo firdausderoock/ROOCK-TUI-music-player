@@ -90,13 +90,25 @@ Visualizers (cycle order for `V`): `orbit` (default), `spectrum waveform mirror 
 | Tab / Shift+Tab | switch panel | ? | help |
 | Q / Ctrl+C | quit | | |
 
-File browser: ↑↓ move, Enter play/open, ← parent, Space select, `a` enqueue, `A` select all, `.` hidden files,
-`/` filter, `~` home, `\` root (Windows: drive list), Esc close. Typing in the browser never triggers playback keys.
+File browser: ↑↓ move, Enter play/open, ← parent, Space select, `a` enqueue, `p` add to playlist (a folder is
+scanned recursively like the library: audio only, hidden skipped; Esc cancels the scan), `A` select all,
+`.` hidden files, `/` filter, `~` home, `\` root (Windows: drive list), Esc close. Typing in the browser never
+triggers playback keys.
 
 Library panel (Tab): views All tracks · Albums · Artists · Genres · Folders · Favorites · Recent · Playlists.
-Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `p` add to playlist, `s` sort. Playlists: `n` new,
+Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `s` sort. Playlists: `n` new,
 `r` rename, `x` delete, `D` remove item, `K`/`J` reorder, `w` save queue as playlist, `e` export M3U8,
 `i` import M3U/M3U8. `/` live search (title, artist, album, genre, path); search and name prompts take every key.
+
+Adding to a playlist: in any track list `p` adds the marked tracks (or the cursor track), `P` adds every listed
+track, `c`/Insert marks a track (✓, count in the title). Pick a playlist by number or name, or type a new name.
+Tracks append in on-screen order (folders: files first, natural sort, folder by folder). Before writing, ROOCK
+checks for duplicates: the same file (symlinks resolved) or a similar track (same title and artist, length
+within 2 s). Enter skips them, `r` replaces them (same file moves to the end, a similar file is swapped in at
+the old position, e.g. MP3 → FLAC), `e` reviews each (`s` skip, `r` replace, `b` keep both), Esc cancels.
+More than 200 tracks asks first. `w` onto an existing name offers append or replace. `u` undoes the last add,
+replace or duplicate removal; `U` inside a playlist removes repeated files (first kept). In library track
+lists `p`/`P` add to a playlist; previous track stays on `p` everywhere else.
 
 ## Codec compatibility
 
@@ -136,6 +148,7 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
 
   ```toml
   output_device = "MacBook"          # substring of a name from `roock --list-devices`; missing → system default
+  playlist_duplicates = "ask"        # ask | skip | replace (replace = same file only; similar files are skipped)
 
   [keys]                              # must stay at the end of the file
   next = ["ctrl+right", "]"]

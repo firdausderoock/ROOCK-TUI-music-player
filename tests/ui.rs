@@ -310,13 +310,13 @@ fn help_scrolls_to_last_row_at_spec_sizes() {
             render(&app, w, h);
         }
         let t = render(&app, w, h);
-        assert!(t.contains(last) && t.contains("/51 ↑ "), "{w}x{h}: {t}");
+        assert!(t.contains(last) && t.contains("/55 ↑ "), "{w}x{h}: {t}");
         assert!(!t.contains("PLAYBACK"));
 
         // Clamped, so one ↑ scrolls straight away.
         scroll(&mut app, &ch('k'));
         let t = render(&app, w, h);
-        assert!(!t.contains(last) && t.contains("/51 ↑↓"), "{t}");
+        assert!(!t.contains(last) && t.contains("/55 ↑↓"), "{t}");
 
         scroll(&mut app, &key(KeyCode::Home));
         assert!(render(&app, w, h).contains("PLAYBACK"));
@@ -328,7 +328,7 @@ fn help_scrolls_to_last_row_at_spec_sizes() {
     app.show_help = true;
     let t = render(&app, 110, 32);
     assert!(
-        t.contains("PLAYBACK") && t.contains(last) && !t.contains("/51"),
+        t.contains("PLAYBACK") && t.contains(last) && !t.contains("/55"),
         "{t}"
     );
     scroll(&mut app, &key(KeyCode::End));
@@ -432,7 +432,8 @@ fn browser_select_enqueue_replace() {
     assert_eq!(b.selected.len(), 2);
     match b.handle_key(&ch('a')) {
         BrowserOutcome::Enqueue(v) => {
-            assert_eq!(v, vec![root.join("a.wav"), root.join("alpha")]);
+            // On-screen order (folders listed first).
+            assert_eq!(v, vec![root.join("alpha"), root.join("a.wav")]);
         }
         o => panic!("{o:?}"),
     }
