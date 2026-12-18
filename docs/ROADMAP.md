@@ -14,7 +14,7 @@ Plans change; this list shows direction, not dates.
 
 ## v0.2 — First release
 
-- [ ] License
+- [x] License (Apache-2.0)
 - [ ] First GitHub Release with macOS binaries
 - [ ] Fix the Windows hidden-file tests
 

@@ -230,4 +230,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md). Lyrics (embedded, `.lrc`, optional LRCLI
 
 ## License
 
-Pending owner decision.
+Licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
+
+"ROOCK", "deroock" and the ◈ logo are trademarks of deroock and are not covered by the license.
+Forks are welcome under a different name; see [TRADEMARKS.md](TRADEMARKS.md).
