@@ -144,7 +144,7 @@ fn shift_p_adds_every_listed_track_then_flags_duplicates() {
     // Enter = skip all (default).
     assert_eq!(
         enter(&mut lib, &mut db),
-        status("✓ 'Mix' · +0 added · 4 skipped · no change")
+        status("already in 'Mix' · no change")
     );
     assert_eq!(titles(&db, "Mix").len(), 4);
 }
@@ -282,9 +282,29 @@ fn config_mode_skips_the_prompt() {
     typ(&mut lib, &mut db, "1");
     assert_eq!(
         enter(&mut lib, &mut db),
-        status("✓ 'Mix' · +0 added · 4 skipped · no change")
+        status("already in 'Mix' · no change")
     );
     assert!(!lib.is_prompting());
+}
+
+#[test]
+fn replace_mode_on_identical_tracks_reports_no_change_only() {
+    let mut db = db();
+    let mut lib = open(LibraryView::AllTracks, &mut db);
+    lib.dup_mode = DupMode::Replace;
+    press(&mut lib, &mut db, ch('P'));
+    typ(&mut lib, &mut db, "Mix");
+    enter(&mut lib, &mut db);
+    let before = titles(&db, "Mix");
+    // Every exact duplicate moves to the end in the same order, so the list is identical:
+    // "4 replaced" would contradict "no change".
+    press(&mut lib, &mut db, ch('P'));
+    typ(&mut lib, &mut db, "1");
+    assert_eq!(
+        enter(&mut lib, &mut db),
+        status("already in 'Mix' · no change")
+    );
+    assert_eq!(titles(&db, "Mix"), before);
 }
 
 #[test]

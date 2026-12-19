@@ -825,6 +825,11 @@ impl LibraryBrowser {
 
     /// Status line for a finished change; remembers it for `u`.
     fn finish(&mut self, r: AddReport, name: String) -> LibOutcome {
+        // An identical list means every count was a no-op (e.g. exact dups moved to the end in
+        // the same order), so printing them would contradict "no change".
+        let Some(snap) = r.undo else {
+            return LibOutcome::Status(format!("already in '{name}' · no change"));
+        };
         let mut s = format!("✓ '{name}'");
         if r.added > 0 || r.removed == 0 {
             s.push_str(&format!(" · +{} added", r.added));
@@ -838,13 +843,8 @@ impl LibraryBrowser {
         if r.replaced > 0 {
             s.push_str(&format!(" · {} replaced", r.replaced));
         }
-        match r.undo {
-            Some(snap) => {
-                self.undo = Some((snap, name));
-                s.push_str(" · u undo");
-            }
-            None => s.push_str(" · no change"),
-        }
+        self.undo = Some((snap, name));
+        s.push_str(" · u undo");
         LibOutcome::Status(s)
     }
 
