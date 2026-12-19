@@ -184,7 +184,11 @@ pub struct Dup {
 /// Result of `Library::plan_add`; feed it to `apply_add`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddPlan {
+    /// 0 while `create` is set.
     pub playlist: i64,
+    /// From `plan_new`: `apply_add` creates this playlist inside its transaction, so a
+    /// cancelled add leaves no empty playlist behind.
+    pub create: Option<String>,
     /// Batch after in-batch dedupe, in add order.
     pub tracks: Vec<TrackInfo>,
     pub dups: Vec<Dup>,
@@ -557,14 +561,7 @@ impl Library {
     // ---------- playlists ----------
 
     pub fn create_playlist(&mut self, name: &str) -> Result<i64> {
-        let name = valid_name(name)?;
-        self.conn
-            .execute(
-                "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
-                params![name, now()],
-            )
-            .with_context(|| format!("create playlist '{name}'"))?;
-        Ok(self.conn.last_insert_rowid())
+        insert_playlist(&self.conn, name)
     }
 
     pub fn rename_playlist(&mut self, id: i64, name: &str) -> Result<()> {
@@ -633,7 +630,28 @@ impl Library {
     pub fn plan_add(&self, id: i64, tracks: Vec<TrackInfo>) -> Result<AddPlan> {
         self.playlist_exists(id)?;
         let before = playlist_ids(&self.conn, id)?;
-        let existing = self.playlist_tracks(id)?;
+        Ok(Self::classify(
+            id,
+            before,
+            &self.playlist_tracks(id)?,
+            tracks,
+        ))
+    }
+
+    /// `plan_add` for a playlist `name` that does not exist yet. Writes nothing; `apply_add`
+    /// creates the playlist.
+    pub fn plan_new(&self, name: &str, tracks: Vec<TrackInfo>) -> Result<AddPlan> {
+        let mut p = Self::classify(0, Vec::new(), &[], tracks);
+        p.create = Some(valid_name(name)?.to_owned());
+        Ok(p)
+    }
+
+    fn classify(
+        id: i64,
+        before: Vec<i64>,
+        existing: &[TrackInfo],
+        tracks: Vec<TrackInfo>,
+    ) -> AddPlan {
         let mut exact: HashMap<PathBuf, usize> = HashMap::new();
         let mut by_tag: HashMap<(String, String), Vec<usize>> = HashMap::new();
         for (pos, t) in existing.iter().enumerate() {
@@ -672,21 +690,26 @@ impl Library {
             }
             batch.push(t);
         }
-        Ok(AddPlan {
+        AddPlan {
             playlist: id,
+            create: None,
             tracks: batch,
             dups,
             batch_dupes,
             skipped: 0,
             before,
-        })
+        }
     }
 
     /// Write `plan` in one transaction. `actions[i]` applies to `plan.dups[i]` (missing = skip).
     /// Fails without changes if the playlist was edited since `plan_add`.
     pub fn apply_add(&mut self, plan: &AddPlan, actions: &[DupAction]) -> Result<AddReport> {
         let tx = self.conn.transaction()?;
-        let before = playlist_ids(&tx, plan.playlist)?;
+        let pl = match &plan.create {
+            Some(name) => insert_playlist(&tx, name)?,
+            None => plan.playlist,
+        };
+        let before = playlist_ids(&tx, pl)?;
         if before != plan.before {
             bail!("playlist changed since the duplicate check; try again");
         }
@@ -739,9 +762,9 @@ impl Library {
             }
         }
         let after: Vec<i64> = items.into_iter().flatten().chain(append).collect();
-        write_playlist(&tx, plan.playlist, &after)?;
+        write_playlist(&tx, pl, &after)?;
         tx.commit()?;
-        r.undo = Snapshot::new(plan.playlist, before, after);
+        r.undo = Snapshot::new(pl, before, after);
         Ok(r)
     }
 
@@ -1059,6 +1082,16 @@ fn valid_name(name: &str) -> Result<&str> {
         bail!("playlist name is empty");
     }
     Ok(name)
+}
+
+fn insert_playlist(conn: &Connection, name: &str) -> Result<i64> {
+    let name = valid_name(name)?;
+    conn.execute(
+        "INSERT INTO playlists(name, created_at) VALUES (?1, ?2)",
+        params![name, now()],
+    )
+    .with_context(|| format!("create playlist '{name}'"))?;
+    Ok(conn.last_insert_rowid())
 }
 
 /// Track ids for `tracks` in order, inserting unknown (or missing-flagged) paths first.

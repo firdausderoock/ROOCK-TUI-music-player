@@ -354,10 +354,20 @@ fn large_batch_asks_first() {
     assert_eq!(enter(&mut lib, &mut db), LibOutcome::None);
     visible_everywhere(&lib, "Add 201 tracks to 'Big'? (y/n)");
     assert_eq!(press(&mut lib, &mut db, ch('n')), LibOutcome::None);
-    assert!(titles(&db, "Big").is_empty());
+    // Declining a new name writes nothing, not even the playlist.
+    assert!(db.playlists().unwrap().is_empty());
+
+    lib.begin_add(big.clone(), 0, &db);
+    typ(&mut lib, &mut db, "Big");
+    enter(&mut lib, &mut db);
+    assert_eq!(
+        press(&mut lib, &mut db, key(KeyCode::Esc)),
+        LibOutcome::None
+    );
+    assert!(db.playlists().unwrap().is_empty());
 
     lib.begin_add(big, 0, &db);
-    typ(&mut lib, &mut db, "1");
+    typ(&mut lib, &mut db, "Big");
     enter(&mut lib, &mut db);
     assert_eq!(
         press(&mut lib, &mut db, ch('y')),
@@ -376,6 +386,31 @@ fn large_batch_asks_first() {
         enter(&mut lib, &mut db),
         status("✓ 'Two' · +200 added · u undo")
     );
+}
+
+#[test]
+fn large_queue_save_under_new_name_writes_nothing_until_yes() {
+    let mut db = db();
+    let mut lib = open(LibraryView::Playlists, &mut db);
+    let queue: Vec<TrackInfo> = (0..250)
+        .map(|i| t(&format!("/music/q/{i:03}.flac"), "q", 1))
+        .collect();
+    for cancel in [key(KeyCode::Esc), ch('n')] {
+        lib.handle_key(&ch('w'), &mut db, &queue);
+        typ(&mut lib, &mut db, "QueueSave");
+        lib.handle_key(&key(KeyCode::Enter), &mut db, &queue);
+        visible_everywhere(&lib, "Add 250 tracks to 'QueueSave'? (y/n)");
+        assert_eq!(lib.handle_key(&cancel, &mut db, &queue), LibOutcome::None);
+        assert!(db.playlists().unwrap().is_empty());
+    }
+    lib.handle_key(&ch('w'), &mut db, &queue);
+    typ(&mut lib, &mut db, "QueueSave");
+    lib.handle_key(&key(KeyCode::Enter), &mut db, &queue);
+    assert_eq!(
+        lib.handle_key(&ch('y'), &mut db, &queue),
+        status("✓ 'QueueSave' · +250 added · u undo")
+    );
+    assert_eq!(titles(&db, "QueueSave").len(), 250);
 }
 
 #[test]

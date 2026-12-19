@@ -773,15 +773,19 @@ impl LibraryBrowser {
     }
 
     /// Plan an add, then confirm (large batches) and resolve duplicates before writing.
+    /// `id` None = new playlist `name`, created only when the add is applied.
     fn plan_add(
         &mut self,
         db: &mut Library,
-        id: i64,
+        id: Option<i64>,
         name: String,
         tracks: Vec<TrackInfo>,
         skipped: usize,
     ) -> Result<LibOutcome> {
-        let mut plan = db.plan_add(id, tracks)?;
+        let mut plan = match id {
+            Some(id) => db.plan_add(id, tracks)?,
+            None => db.plan_new(&name, tracks)?,
+        };
         plan.skipped = skipped;
         if plan.tracks.len() > CONFIRM_OVER {
             return Ok(
@@ -992,7 +996,7 @@ impl LibraryBrowser {
                 Ok(LibOutcome::None)
             }
             PromptKind::SaveExisting(id, name) if c == Some('a') => {
-                self.plan_add(db, id, name, queue.to_vec(), 0)
+                self.plan_add(db, Some(id), name, queue.to_vec(), 0)
             }
             PromptKind::SaveExisting(id, name) if c == Some('r') => {
                 Ok(self.open_prompt(PromptKind::ReplaceAll(id, name), String::new()))
@@ -1068,10 +1072,7 @@ impl LibraryBrowser {
                             PromptKind::SaveExisting(r.id, r.name.clone()),
                             String::new(),
                         ),
-                        None => {
-                            let id = db.create_playlist(&input)?;
-                            self.plan_add(db, id, input, queue.to_vec(), 0)?
-                        }
+                        None => self.plan_add(db, None, input, queue.to_vec(), 0)?,
                     }
                 }
                 PromptKind::Export(id) => {
@@ -1107,11 +1108,11 @@ impl LibraryBrowser {
                         .and_then(|i| rows.get(i))
                         .or_else(|| find_playlist(&rows, &input));
                     let (id, name) = match picked {
-                        Some(r) => (r.id, r.name.clone()),
+                        Some(r) => (Some(r.id), r.name.clone()),
                         None if input.parse::<usize>().is_ok() => {
                             bail!("no playlist #{input}")
                         }
-                        None => (db.create_playlist(&input)?, input.clone()),
+                        None => (None, input.clone()),
                     };
                     self.plan_add(db, id, name, tracks, skipped)?
                 }
