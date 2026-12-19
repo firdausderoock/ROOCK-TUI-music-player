@@ -1135,7 +1135,15 @@ fn norm(s: &str) -> String {
 }
 
 /// (title, artist) for possible-duplicate matching; `None` when either is missing.
+/// A title equal to the file stem is the untagged fallback, so it counts as missing.
+/// ponytail: a real tag identical to the file name is missed too; store a has-title flag if that matters.
 fn tag_key(t: &TrackInfo) -> Option<(String, String)> {
+    if t.path
+        .file_stem()
+        .is_some_and(|s| s.to_string_lossy() == t.title)
+    {
+        return None;
+    }
     let title = norm(&t.title);
     let artist = norm(t.artist.as_deref()?);
     (!title.is_empty() && !artist.is_empty()).then_some((title, artist))

@@ -58,7 +58,7 @@ fn batch_dedupe_exact_and_possible_rules() {
                 t("/m/far.flac", "Song", Some("Band"), Some(202.5)),       // > 2 s
                 t("/m/untagged.flac", "Song", None, Some(200.0)),          // no artist
                 t("/m/new.mp3", "New", None, None),                        // in-batch dup
-                t("/m/other.ogg", "other", Some("band"), Some(10.0)),      // unknown dur
+                t("/m/other.ogg", "OTHER", Some("band"), Some(10.0)),      // unknown dur
             ],
         )
         .unwrap();
@@ -77,6 +77,25 @@ fn batch_dedupe_exact_and_possible_rules() {
         .plan_add(id, vec![t("/m/blank.mp3", " ", Some("Band"), Some(200.0))])
         .unwrap();
     assert!(plan.dups.is_empty());
+}
+
+#[test]
+fn file_stem_title_never_matches() {
+    // Untagged rips: title falls back to the stem, so "01" by Band on two albums must not match.
+    let (lib, id) = mix(&[t("/m/A/01.flac", "01", Some("Band"), Some(2.0))]);
+    let plan = lib
+        .plan_add(id, vec![t("/m/B/01.flac", "01", Some("Band"), Some(2.0))])
+        .unwrap();
+    assert!(plan.dups.is_empty());
+    // A real tag still matches an untagged file.
+    let (lib, id) = mix(&[t("/m/A/01.flac", "Intro", Some("Band"), Some(2.0))]);
+    let plan = lib
+        .plan_add(
+            id,
+            vec![t("/m/B/intro.flac", "Intro", Some("Band"), Some(2.0))],
+        )
+        .unwrap();
+    assert_eq!(kinds(&plan), [(0, DupKind::Possible, 0)]);
 }
 
 #[cfg(unix)]
