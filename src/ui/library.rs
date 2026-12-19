@@ -1272,22 +1272,21 @@ fn track_row(t: &TrackInfo, fav: bool, marked: bool, w: usize) -> String {
 /// Duplicate prompt body: key hints, then one row per duplicate (title · artist, kind,
 /// existing position, chosen action in review), scrolled to keep the cursor visible.
 fn dup_lines(d: &DupReview, w: usize, h: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let hints: [&str; 2] = if d.review {
+    // Widest first; the last fits the ~37-column panel at 80x24 so Esc is never cut.
+    let hints: [&str; 3] = if d.review {
         [
             "↑↓ move · s skip · r replace · b keep both · Enter apply · Esc cancel",
             "s skip · r repl · b both · ⏎ apply · Esc",
+            "s skip · r repl · b both · ⏎ ok · Esc",
         ]
     } else {
         [
             "Enter skip all · r replace all · e review each · Esc cancel",
             "⏎ skip all · r replace all · e review · Esc",
+            "⏎ skip · r repl · e review · Esc",
         ]
     };
-    let hint = if width(hints[0]) <= w {
-        hints[0]
-    } else {
-        hints[1]
-    };
+    let hint = hints.iter().find(|h| width(h) <= w).unwrap_or(&hints[2]);
     let mut lines = vec![Line::styled(fit(hint, w), theme.fg(theme.dim))];
     let room = h.saturating_sub(1);
     if room == 0 {
@@ -1353,17 +1352,21 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
     if let Some(n) = count {
         title.push_str(&format!(" · {n}"));
     }
-    if !lib.marks.is_empty() {
-        title.push_str(&format!(" · ✓ {} marked", lib.marks.len()));
-    }
-    let sort =
+    // Marks take the right slot over the sort label so a narrow panel never cuts the count.
+    let right = if lib.marks.is_empty() {
         (lib.search.is_none() && lib.level == Level::Tracks && lib.view == LibraryView::AllTracks)
-            .then(|| format!("by {:?}", lib.sort));
+            .then(|| (format!("by {:?}", lib.sort), theme.muted()))
+    } else {
+        Some((
+            format!("✓{} marked", lib.marks.len()),
+            theme.fg(theme.accent),
+        ))
+    };
     super::section_label(
         frame.buffer_mut(),
         area,
         &title,
-        sort.as_deref().map(|s| (s, theme.muted())),
+        right.as_ref().map(|(s, st)| (s.as_str(), *st)),
         focused,
         theme,
     );

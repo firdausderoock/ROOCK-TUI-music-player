@@ -7,10 +7,12 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use roock::app::{App, Panel};
+use roock::config::Config;
 use roock::library::database::{DupMode, Library};
 use roock::types::TrackInfo;
 use roock::ui::library::{self, LibOutcome, LibraryBrowser, LibraryView};
-use roock::ui::theme::Theme;
+use roock::ui::{self, theme::Theme};
 
 const SIZES: [(u16, u16); 3] = [(110, 32), (80, 24), (50, 15)];
 
@@ -160,7 +162,7 @@ fn marks_toggle_show_count_add_in_screen_order_and_clear() {
     press(&mut lib, &mut db, key(KeyCode::Up));
     press(&mut lib, &mut db, ch('c')); // unmark row 1 again
     assert_eq!(lib.marked(), 2);
-    visible_everywhere(&lib, "✓ 2 marked");
+    visible_everywhere(&lib, "✓2 marked");
     let s = render(&lib, 80, 24);
     assert!(s.contains(&format!("✓ {}", lib.tracks[0].title)), "{s}");
 
@@ -436,6 +438,62 @@ fn remove_duplicates_inside_playlist_with_confirm_and_undo() {
     );
     press(&mut lib, &mut db, ch('u'));
     assert_eq!(titles(&db, "Mix"), ["Alpha", "Beta", "Alpha", "Alpha"]);
+}
+
+/// Full-app layout: the library panel is ~38 columns at 80x24, so the mark count and the
+/// `Esc` hint must survive there, not only in a full-width panel.
+#[test]
+fn full_app_keeps_mark_count_and_esc_hint() {
+    let mut db = Library::open_in_memory().unwrap();
+    let tracks: Vec<TrackInfo> = (1..=12)
+        .map(|i| {
+            t(
+                &format!("/music/{i:02}.flac"),
+                &format!("Track {i:02} with a fairly long title"),
+                180,
+            )
+        })
+        .collect();
+    db.upsert_tracks(&tracks).unwrap();
+    let id = db.create_playlist("Chill").unwrap();
+    let paths: Vec<PathBuf> = tracks.iter().map(|t| t.path.clone()).collect();
+    db.add_to_playlist(id, &paths).unwrap();
+
+    let mut app = App::new(Config::default());
+    app.focus = Panel::Library;
+    app.library = open(LibraryView::AllTracks, &mut db);
+    press(&mut app.library, &mut db, ch('c'));
+    press(&mut app.library, &mut db, ch('c'));
+    let frame = |app: &App, w, h| {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| ui::draw(f, app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect::<String>()
+    };
+    for (w, h) in SIZES {
+        let s = frame(&app, w, h);
+        assert!(
+            s.contains("✓2 marked") && s.contains("All tracks · 12"),
+            "{w}x{h}:\n{s}"
+        );
+    }
+
+    app.library.begin_add(tracks[..3].to_vec(), 0, &db);
+    typ(&mut app.library, &mut db, "1");
+    enter(&mut app.library, &mut db);
+    for (w, h) in SIZES {
+        let s = frame(&app, w, h);
+        let hint = s.lines().any(|l| l.contains("r repl") && l.contains("Esc"));
+        assert!(hint, "{w}x{h}:\n{s}");
+    }
+    press(&mut app.library, &mut db, ch('e'));
+    for (w, h) in SIZES {
+        let s = frame(&app, w, h);
+        let hint = s.lines().any(|l| l.contains("b both") && l.contains("Esc"));
+        assert!(hint, "{w}x{h}:\n{s}");
+    }
 }
 
 /// `cargo test --test ui_playlist_bulk -- --ignored --nocapture` prints the prompts.
