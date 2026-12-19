@@ -1000,6 +1000,24 @@ mod tests {
         assert_eq!(names, ["2.wav", "10.wav", "sub/1.wav"].map(PathBuf::from));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn browser_folder_to_playlist_counts_symlinked_duplicate() {
+        let t = folder();
+        std::os::unix::fs::symlink(t.path().join("2.wav"), t.path().join("link.wav")).unwrap();
+        let mut rt = headless();
+        rt.start_import(vec![t.path().into()], true, ImportMode::Playlist);
+        wait_import(&mut rt);
+        for c in "Mix".chars() {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        key(&mut rt, KeyCode::Enter);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("✓ 'Mix' · +3 added · 3 skipped · u undo")
+        );
+    }
+
     #[test]
     fn esc_cancels_playlist_scan() {
         let t = folder();

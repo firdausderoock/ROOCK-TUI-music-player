@@ -375,6 +375,23 @@ fn symlink_loop_terminates_with_warning() {
 
 #[cfg(unix)]
 #[test]
+fn symlinked_file_in_same_folder_counts_as_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    for n in ["a", "b", "c", "d", "song"] {
+        touch(&r.join(format!("{n}.mp3")));
+    }
+    std::os::unix::fs::symlink(r.join("song.mp3"), r.join("link_song.mp3")).unwrap();
+    let run = run(&[r.to_path_buf()], false);
+    assert_eq!(run.files.len(), 5);
+    assert_eq!(
+        run.skipped, 1,
+        "same file via symlink is a skipped duplicate"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn permission_denied_warns_and_continues() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

@@ -147,6 +147,8 @@ impl Scanner<'_> {
     fn accept(&mut self, path: PathBuf) {
         let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !self.seen.insert(key) {
+            // Same file again (symlink, overlapping roots): counted like other in-batch dupes.
+            self.skipped += 1;
             return;
         }
         self.found += 1;
