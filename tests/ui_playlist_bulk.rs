@@ -516,6 +516,47 @@ fn full_app_keeps_mark_count_and_esc_hint() {
     }
 }
 
+/// Duplicate header in the full-app panel: both counts readable at every size, with a
+/// short and a long playlist name (the name is cut, never the counts).
+#[test]
+fn full_app_dup_header_keeps_both_counts() {
+    for name in ["L", "Late Night Drive Through Neon Rain And Static 2026"] {
+        let mut db = db();
+        let id = db.create_playlist(name).unwrap();
+        let paths = ["a", "b", "c"].map(|s| PathBuf::from(format!("/music/{s}.flac")));
+        db.add_to_playlist(id, &paths).unwrap();
+        let mut app = App::new(Config::default());
+        app.focus = Panel::Library;
+        app.library = open(LibraryView::AllTracks, &mut db);
+        let batch = vec![
+            t("/music/a.flac", "Alpha", 100),
+            t("/music/b.flac", "Beta", 110),
+            t("/music/hq/c.wav", "gamma", 121),
+        ];
+        app.library.begin_add(batch, 0, &db);
+        typ(&mut app.library, &mut db, "1");
+        enter(&mut app.library, &mut db);
+        for (w, h) in SIZES {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| ui::draw(f, &app)).unwrap();
+            let buf = term.backend().buffer();
+            let s: String = (0..h)
+                .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect();
+            let header = s
+                .lines()
+                .find(|l| l.contains("2 same") && l.contains("1 sim"));
+            assert!(header.is_some(), "{name:?} {w}x{h}:\n{s}");
+            println!("{w}x{h} {}", header.unwrap().trim());
+            if name == "L" {
+                assert!(header.unwrap().contains("'L': 2 same"), "{w}x{h}:\n{s}");
+            } else {
+                assert!(header.unwrap().contains("'Late"), "{w}x{h}:\n{s}");
+            }
+        }
+    }
+}
+
 /// `cargo test --test ui_playlist_bulk -- --ignored --nocapture` prints the prompts.
 #[test]
 #[ignore]

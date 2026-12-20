@@ -201,7 +201,8 @@ struct Prompt {
 }
 
 impl Prompt {
-    fn label(&self) -> String {
+    /// Label for a line `w` cells wide (only the duplicate header adapts to `w`).
+    fn label(&self, w: usize) -> String {
         match &self.kind {
             PromptKind::NewPlaylist => "New playlist name: ".into(),
             PromptKind::Rename(_) => "Rename to: ".into(),
@@ -217,11 +218,7 @@ impl Prompt {
             PromptKind::Dups(d) => {
                 let exact = d.plan.dups.iter().filter(|x| x.kind == DupKind::Exact);
                 let exact = exact.count();
-                let possible = d.plan.dups.len() - exact;
-                format!(
-                    "Duplicates in '{}': {exact} same file · {possible} similar",
-                    d.name
-                )
+                dup_header(&d.name, exact, d.plan.dups.len() - exact, w)
             }
             PromptKind::SaveExisting(_, name) => {
                 format!("'{name}' exists: a append · r replace · Esc cancel ")
@@ -1269,6 +1266,29 @@ fn track_row(t: &TrackInfo, fav: bool, marked: bool, w: usize) -> String {
     format!("{mark}{cols} {dur}")
 }
 
+/// Duplicate prompt header in `w` cells. Widest wording first; the name is cut before
+/// the counts, so both counts stay readable in the ~37-column panel at 80x24.
+fn dup_header(name: &str, exact: usize, similar: usize, w: usize) -> String {
+    let variants = [
+        (
+            "Duplicates in '",
+            format!("': {exact} same file · {similar} similar"),
+        ),
+        ("Dups in '", format!("': {exact} same · {similar} similar")),
+        ("'", format!("': {exact} same · {similar} sim")),
+    ];
+    for (i, (pre, post)) in variants.iter().enumerate() {
+        let room = w.saturating_sub(width(pre) + width(post));
+        // A cut name is fine while it keeps a few readable cells; the last variant
+        // takes any cut down to "…".
+        let min = if i == variants.len() - 1 { 1 } else { 8 };
+        if room >= width(name) || room >= min {
+            return format!("{pre}{}{post}", fit(name, room));
+        }
+    }
+    format!("{exact} same · {similar} sim")
+}
+
 /// Duplicate prompt body: key hints, then one row per duplicate (title · artist, kind,
 /// existing position, chosen action in review), scrolled to keep the cursor visible.
 fn dup_lines(d: &DupReview, w: usize, h: usize, theme: &Theme) -> Vec<Line<'static>> {
@@ -1405,7 +1425,7 @@ pub fn render(frame: &mut Frame, area: Rect, lib: &LibraryBrowser, theme: &Theme
         ));
     }
     if let Some(p) = &lib.prompt {
-        let label = p.label();
+        let label = p.label(w);
         let caret = if p.typed() { "▏" } else { "" };
         let input = fit_left(
             &format!("{}{caret}", p.input),
