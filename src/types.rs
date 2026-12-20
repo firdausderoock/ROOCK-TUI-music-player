@@ -18,8 +18,9 @@ pub fn is_audio_path(path: &Path) -> bool {
 pub struct TrackInfo {
     pub path: PathBuf,
     /// Tag title, or the file stem when untagged. Never fabricated.
-    /// Duplicate matching treats a title equal to the stem as untagged.
     pub title: String,
+    /// `title` is the file-stem fallback, not a tag. Untagged titles never count as duplicates.
+    pub title_from_file: bool,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
@@ -49,6 +50,7 @@ impl TrackInfo {
         Self {
             path,
             title,
+            title_from_file: true,
             size,
             ..Default::default()
         }

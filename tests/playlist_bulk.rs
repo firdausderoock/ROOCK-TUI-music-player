@@ -79,23 +79,91 @@ fn batch_dedupe_exact_and_possible_rules() {
     assert!(plan.dups.is_empty());
 }
 
+/// No title tag: the title is the file stem.
+fn untagged(path: &str, artist: &str) -> TrackInfo {
+    let mut t = TrackInfo::from_path(path);
+    t.artist = Some(artist.into());
+    t.duration = Some(Duration::from_secs(2));
+    t
+}
+
 #[test]
-fn file_stem_title_never_matches() {
-    // Untagged rips: title falls back to the stem, so "01" by Band on two albums must not match.
-    let (lib, id) = mix(&[t("/m/A/01.flac", "01", Some("Band"), Some(2.0))]);
+fn untagged_title_never_matches_but_tag_equal_to_stem_does() {
+    // Untagged rips: "01" by Band on two albums must not match, through the DB on either side.
+    let (lib, id) = mix(&[untagged("/m/A/01.flac", "Band")]);
+    let plan = lib
+        .plan_add(id, vec![untagged("/m/B/01.flac", "Band")])
+        .unwrap();
+    assert!(plan.dups.is_empty());
     let plan = lib
         .plan_add(id, vec![t("/m/B/01.flac", "01", Some("Band"), Some(2.0))])
         .unwrap();
-    assert!(plan.dups.is_empty());
-    // A real tag still matches an untagged file.
-    let (lib, id) = mix(&[t("/m/A/01.flac", "Intro", Some("Band"), Some(2.0))]);
+    assert!(plan.dups.is_empty(), "tagged vs untagged");
+    // A real tag equal to the file name matches (MP3 → FLAC upgrade), on either side.
+    let (lib, id) = mix(&[t("/m/x/Song.mp3", "Song", Some("Band"), Some(2.0))]);
     let plan = lib
         .plan_add(
             id,
-            vec![t("/m/B/intro.flac", "Intro", Some("Band"), Some(2.0))],
+            vec![
+                t("/m/y/Song.flac", "Song", Some("Band"), Some(2.0)),
+                t("/m/y/02 song.flac", "Song", Some("Band"), Some(2.0)),
+            ],
         )
         .unwrap();
-    assert_eq!(kinds(&plan), [(0, DupKind::Possible, 0)]);
+    assert_eq!(
+        kinds(&plan),
+        [(0, DupKind::Possible, 0), (1, DupKind::Possible, 0)]
+    );
+}
+
+/// Copy a fixture to `dir/name` and give it a title and artist tag.
+fn tagged_copy(dir: &Path, fixture: &str, name: &str, title: &str) -> PathBuf {
+    use lofty::prelude::*;
+    use lofty::tag::Tag;
+    let p = dir.join(name);
+    std::fs::copy(Path::new("tests/fixtures").join(fixture), &p).unwrap();
+    let mut tag = Tag::new(lofty::read_from_path(&p).unwrap().primary_tag_type());
+    tag.set_title(title.into());
+    tag.set_artist("Band".into());
+    tag.save_to_path(&p, lofty::config::WriteOptions::default())
+        .unwrap();
+    p
+}
+
+#[test]
+fn real_files_with_title_tag_equal_to_stem_match() {
+    use roock::library::metadata::read_track;
+    let dir = tempfile::tempdir().unwrap();
+    for (a, b) in [
+        (
+            ("Yesterday.mp3", "Yesterday"),
+            ("Yesterday.flac", "Yesterday"),
+        ),
+        // read_track trims, so "  song " becomes "song", the stem.
+        (("song.mp3", "Song"), ("song.flac", "  song ")),
+    ] {
+        let old = read_track(&tagged_copy(dir.path(), "sine.mp3", a.0, a.1));
+        let new = read_track(&tagged_copy(dir.path(), "sine.flac", b.0, b.1));
+        assert!(!old.title_from_file && !new.title_from_file, "{a:?} {b:?}");
+        let (lib, id) = mix(&[old]);
+        let plan = lib.plan_add(id, vec![new]).unwrap();
+        assert_eq!(kinds(&plan), [(0, DupKind::Possible, 0)], "{a:?} {b:?}");
+    }
+    // Same files without tags: title is the stem, never a possible duplicate.
+    let raw = |f: &str, n: &str| {
+        let p = dir.path().join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::copy(Path::new("tests/fixtures").join(f), &p).unwrap();
+        let mut t = read_track(&p);
+        assert!(t.title_from_file, "{n}");
+        t.artist = Some("Band".into());
+        t
+    };
+    let (lib, id) = mix(&[raw("untagged file ü.wav", "a/Track.wav")]);
+    let plan = lib
+        .plan_add(id, vec![raw("untagged file ü.wav", "b/Track.wav")])
+        .unwrap();
+    assert!(plan.dups.is_empty());
 }
 
 #[cfg(unix)]

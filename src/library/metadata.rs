@@ -59,6 +59,7 @@ fn read_tags(path: &Path, options: ParseOptions) -> TrackInfo {
 
     if let Some(title) = text(&|t| t.title().map(|s| s.into_owned())) {
         info.title = title;
+        info.title_from_file = false;
     }
     info.artist = text(&|t| t.artist().map(|s| s.into_owned()));
     info.album = text(&|t| t.album().map(|s| s.into_owned()));

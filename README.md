@@ -103,9 +103,10 @@ Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `s` sort. Playlists: `
 Adding to a playlist: in any track list `p` adds the marked tracks (or the cursor track), `P` adds every listed
 track, `c`/Insert marks a track (✓, count in the title). Pick a playlist by number or name, or type a new name.
 Tracks append in on-screen order (folders: files first, natural sort, folder by folder). Before writing, ROOCK
-checks for duplicates: the same file (symlinks resolved) or a similar track (same title and artist, length
-within 2 s). Enter skips them, `r` replaces them (same file moves to the end, a similar file is swapped in at
-the old position, e.g. MP3 → FLAC), `e` reviews each (`s` skip, `r` replace, `b` keep both), Esc cancels.
+checks for duplicates: the same file (symlinks resolved) or a similar track (same title and artist tags,
+length within 2 s; a file without a title tag never counts as similar). Enter skips them, `r` replaces them
+(same file moves to the end, a similar file is swapped in at the old position, e.g. MP3 → FLAC), `e`
+reviews each (`s` skip, `r` replace, `b` keep both), Esc cancels.
 More than 200 tracks asks first. `w` onto an existing name offers append or replace. `u` undoes the last add,
 replace or duplicate removal; `U` inside a playlist removes repeated files (first kept). In library track
 lists `p`/`P` add to a playlist; previous track stays on `p` everywhere else.

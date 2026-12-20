@@ -25,7 +25,7 @@ use crate::library::metadata;
 use crate::types::TrackInfo;
 
 /// Current schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 /// Default number of plays kept in `history`.
 pub const HISTORY_LIMIT: usize = 5_000;
 
@@ -72,12 +72,14 @@ CREATE TABLE playlist_items(
 CREATE INDEX playlist_items_track ON playlist_items(track_id);
 CREATE TABLE session(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
+const SCHEMA_V2: &str = "ALTER TABLE tracks ADD COLUMN title_from_file INTEGER NOT NULL DEFAULT 0;";
 
 const COLS: &str = "path, title, artist, album, album_artist, track_no, disc_no, year, genre, \
-     duration_ms, codec, sample_rate, bit_depth, bitrate_kbps, channels, size, has_cover";
+     duration_ms, codec, sample_rate, bit_depth, bitrate_kbps, channels, size, has_cover, \
+     title_from_file";
 const COLS_T: &str = "t.path, t.title, t.artist, t.album, t.album_artist, t.track_no, t.disc_no, \
      t.year, t.genre, t.duration_ms, t.codec, t.sample_rate, t.bit_depth, t.bitrate_kbps, \
-     t.channels, t.size, t.has_cover";
+     t.channels, t.size, t.has_cover, t.title_from_file";
 /// NULLs last, then album/disc/track.
 const ALBUM_ORDER: &str = "album IS NULL, album COLLATE NOCASE, disc_no IS NULL, disc_no, \
      track_no IS NULL, track_no, title COLLATE NOCASE";
@@ -267,7 +269,12 @@ impl Library {
         if version < 1 {
             tx.execute_batch(SCHEMA_V1)?;
         }
-        // Future: `if version < 2 { ... }`.
+        if version < 2 {
+            tx.execute_batch(SCHEMA_V2)?;
+            if version == 1 {
+                mark_stem_titles(&tx)?;
+            }
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Library {
@@ -968,8 +975,8 @@ fn upsert_in(conn: &Connection, tracks: &[TrackInfo]) -> Result<usize> {
     let mut st = conn.prepare_cached(
         "INSERT INTO tracks(path, title, artist, album, album_artist, track_no, disc_no, year, \
          genre, duration_ms, codec, sample_rate, bit_depth, bitrate_kbps, channels, size, \
-         has_cover, mtime, added_at, search_text) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) \
+         has_cover, mtime, added_at, search_text, title_from_file) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) \
          ON CONFLICT(path) DO UPDATE SET title=excluded.title, artist=excluded.artist, \
          album=excluded.album, album_artist=excluded.album_artist, track_no=excluded.track_no, \
          disc_no=excluded.disc_no, year=excluded.year, genre=excluded.genre, \
@@ -977,7 +984,7 @@ fn upsert_in(conn: &Connection, tracks: &[TrackInfo]) -> Result<usize> {
          sample_rate=excluded.sample_rate, bit_depth=excluded.bit_depth, \
          bitrate_kbps=excluded.bitrate_kbps, channels=excluded.channels, size=excluded.size, \
          has_cover=excluded.has_cover, mtime=excluded.mtime, \
-         search_text=excluded.search_text, missing=0",
+         search_text=excluded.search_text, title_from_file=excluded.title_from_file, missing=0",
     )?;
     let added = now();
     let mut seen = HashSet::new();
@@ -1013,6 +1020,7 @@ fn upsert_in(conn: &Connection, tracks: &[TrackInfo]) -> Result<usize> {
             mtime,
             added,
             search_text(t),
+            t.title_from_file,
         ])?;
     }
     Ok(seen.len())
@@ -1053,7 +1061,29 @@ fn row_to_track(r: &Row) -> rusqlite::Result<TrackInfo> {
         channels: r.get(14)?,
         size: r.get::<_, i64>(15)?.max(0) as u64,
         has_cover: r.get(16)?,
+        title_from_file: r.get(17)?,
     })
+}
+
+/// v1 rows carry no tag flag: a title equal to the file stem counts as untagged until a
+/// rescan re-reads the file.
+fn mark_stem_titles(conn: &Connection) -> Result<()> {
+    let rows: Vec<(i64, PathBuf, String)> = conn
+        .prepare("SELECT id, path, title FROM tracks")?
+        .query_map([], |r| {
+            Ok((r.get(0)?, path_from_ref(r.get_ref(1)?)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut st = conn.prepare("UPDATE tracks SET title_from_file = 1 WHERE id = ?1")?;
+    for (id, path, title) in rows {
+        if path
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy() == title)
+        {
+            st.execute([id])?;
+        }
+    }
+    Ok(())
 }
 
 fn playlist_ids(conn: &Connection, id: i64) -> Result<Vec<i64>> {
@@ -1135,13 +1165,9 @@ fn norm(s: &str) -> String {
 }
 
 /// (title, artist) for possible-duplicate matching; `None` when either is missing.
-/// A title equal to the file stem is the untagged fallback, so it counts as missing.
-/// ponytail: a real tag identical to the file name is missed too; store a has-title flag if that matters.
+/// A file-stem fallback title counts as missing.
 fn tag_key(t: &TrackInfo) -> Option<(String, String)> {
-    if t.path
-        .file_stem()
-        .is_some_and(|s| s.to_string_lossy() == t.title)
-    {
+    if t.title_from_file {
         return None;
     }
     let title = norm(&t.title);

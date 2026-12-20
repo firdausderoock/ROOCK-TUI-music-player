@@ -56,6 +56,52 @@ fn schema_created_and_reopen_persists() {
 }
 
 #[test]
+fn v1_db_migrates_and_treats_stem_titles_as_untagged() {
+    use roock::library::database::DupKind;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lib.db");
+    let id = {
+        let mut lib = Library::open(&db).unwrap();
+        lib.upsert_tracks(&[
+            t("/m/A/01.flac", "01", Some("Band"), None),
+            t("/m/A/Song.flac", "Song", Some("Band"), None),
+        ])
+        .unwrap();
+        let id = lib.create_playlist("Mix").unwrap();
+        lib.add_to_playlist(id, &["/m/A/01.flac".into(), "/m/A/Song.flac".into()])
+            .unwrap();
+        id
+    };
+    // Downgrade to the v1 layout (no tag flag); the migration must decide from the stem.
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute_batch(
+        "UPDATE tracks SET title = 'Tagged' WHERE path = '/m/A/Song.flac';
+         ALTER TABLE tracks DROP COLUMN title_from_file; PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(raw);
+    let lib = Library::open(&db).unwrap();
+    let flags: Vec<bool> = lib
+        .playlist_tracks(id)
+        .unwrap()
+        .iter()
+        .map(|t| t.title_from_file)
+        .collect();
+    assert_eq!(flags, [true, false]);
+    let plan = lib
+        .plan_add(
+            id,
+            vec![
+                t("/m/B/01.flac", "01", Some("Band"), None),
+                t("/m/B/x.flac", "Tagged", Some("Band"), None),
+            ],
+        )
+        .unwrap();
+    let kinds: Vec<_> = plan.dups.iter().map(|d| (d.index, d.kind)).collect();
+    assert_eq!(kinds, [(1, DupKind::Possible)]);
+}
+
+#[test]
 fn newer_schema_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lib.db");
