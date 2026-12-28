@@ -1,6 +1,8 @@
 //! App state, event loop, integration. The `App` fields are the UI contract.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -154,7 +156,8 @@ fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
 struct TerminalGuard;
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        ratatui::restore();
+        // `ratatui::restore` prints its error with `eprintln!`, which panics if stderr is gone.
+        let _ = ratatui::try_restore();
     }
 }
 
@@ -671,6 +674,8 @@ impl Runtime {
     }
 
     fn shutdown(&mut self) {
+        // Silence first: saving below must not keep the music going.
+        self.send(AudioCommand::Shutdown);
         if let Err(e) = self.app.config.save() {
             tracing::warn!("config save failed: {e}");
         }
@@ -689,7 +694,6 @@ impl Runtime {
             tracing::warn!("session save failed: {e:#}");
         }
         self.import = None;
-        self.send(AudioCommand::Shutdown);
     }
 }
 
@@ -815,36 +819,82 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
 
+    let quit = Arc::new(AtomicBool::new(false));
+    let hangup = Arc::new(AtomicBool::new(false));
+    // Closing the window sends SIGHUP; `kill` sends SIGTERM. Without this the default action
+    // kills roock before the queue, position and settings are saved.
+    #[cfg(unix)]
+    {
+        use signal_hook::{consts, flag};
+        let flags = [
+            (consts::SIGHUP, &hangup),
+            (consts::SIGHUP, &quit),
+            (consts::SIGTERM, &quit),
+            (consts::SIGINT, &quit),
+        ];
+        for (sig, f) in flags {
+            if let Err(e) = flag::register(sig, Arc::clone(f)) {
+                tracing::warn!("signal {sig} handler: {e}");
+            }
+        }
+    }
     let mut terminal = ratatui::try_init()?;
-    let _guard = TerminalGuard;
-    let result = event_loop(&mut terminal, &mut rt);
+    let guard = TerminalGuard;
+    let result = event_loop(&mut terminal, &mut rt, &quit);
+    // Runs on every loop exit, including the terminal going away mid-draw (EIO).
     rt.shutdown();
+    if hangup.load(Ordering::Relaxed) || terminal_gone(&result) {
+        // The window is gone: restoring it or printing an error would only fail on a dead
+        // terminal (and a failed write to stderr aborts). Exit quietly; state is saved.
+        tracing::info!("terminal closed; exiting");
+        std::mem::forget(guard);
+        std::mem::forget(terminal);
+        return Ok(());
+    }
+    drop(guard);
     result
 }
 
-fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyhow::Result<()> {
+/// True when the loop ended because the terminal device went away (EIO after a window close).
+fn terminal_gone(result: &anyhow::Result<()>) -> bool {
+    const EIO: i32 = 5; // same value on macOS and Linux
+    result.as_ref().err().is_some_and(|e| {
+        e.chain()
+            .filter_map(|c| c.downcast_ref::<std::io::Error>())
+            .any(|io| io.raw_os_error() == Some(EIO))
+    })
+}
+
+fn event_loop(
+    terminal: &mut ratatui::DefaultTerminal,
+    rt: &mut Runtime,
+    quit: &AtomicBool,
+) -> anyhow::Result<()> {
+    let input = spawn_input()?;
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut dirty = true;
-    while !rt.app.should_quit {
+    while !rt.app.should_quit && !quit.load(Ordering::Relaxed) {
         let fps = rt.app.config.fps.clamp(15, 60);
         // A paused Orbit deliberately retains an active snapshot.
         let idle = rt.app.play_state != PlayState::Playing
             && (rt.app.vis_mode == VisMode::Orbit || !rt.app.vis.active);
         let frame = Duration::from_secs_f64(1.0 / if idle { 4.0 } else { fps as f64 });
-        let timeout = frame.saturating_sub(last_draw.elapsed());
-        if event::poll(timeout)? {
-            loop {
-                match event::read()? {
-                    Event::Key(k) => rt.handle_key(k),
-                    Event::Resize(..) => {}
-                    _ => {}
-                }
-                dirty = true;
-                // Drain queued input before drawing so held keys don't lag.
-                if !event::poll(Duration::ZERO)? {
-                    break;
-                }
+        // Capped so a quit signal is noticed within 50 ms even while idle at 4 FPS.
+        let timeout = frame
+            .saturating_sub(last_draw.elapsed())
+            .min(Duration::from_millis(50));
+        let mut next = match input.recv_timeout(timeout) {
+            Ok(ev) => Some(ev),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!("terminal input stopped"),
+        };
+        // Drain queued input before drawing so held keys don't lag.
+        while let Some(ev) = next {
+            if let Event::Key(k) = ev? {
+                rt.handle_key(k);
             }
+            dirty = true;
+            next = input.try_recv().ok();
         }
         rt.poll_audio();
         rt.poll_import();
@@ -856,6 +906,25 @@ fn event_loop(terminal: &mut ratatui::DefaultTerminal, rt: &mut Runtime) -> anyh
         }
     }
     Ok(())
+}
+
+/// Reads terminal input on its own thread. Once the window closes, crossterm keeps re-reading
+/// the dead terminal without returning; off the main thread, that cannot stop the quit signal
+/// from saving the session and exiting.
+fn spawn_input() -> anyhow::Result<Receiver<std::io::Result<Event>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("roock-input".into())
+        .spawn(move || {
+            loop {
+                let ev = event::read();
+                let failed = ev.is_err();
+                if tx.send(ev).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
+    Ok(rx)
 }
 
 #[cfg(test)]

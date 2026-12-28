@@ -1866,6 +1866,7 @@ dependencies = [
  "rusqlite",
  "rustfft",
  "serde",
+ "signal-hook",
  "symphonia",
  "symphonia-opus",
  "tempfile",
