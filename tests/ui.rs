@@ -100,9 +100,10 @@ fn orbit_launch_ignores_legacy_mode_but_keeps_theme_and_keys() {
     let (keys, warnings) = roock::input::keybindings::Keymap::from_config(&app.config.keys);
     assert!(warnings.is_empty());
     assert_eq!(keys.map(&ch('y')), Some(roock::input::Action::Next));
-    for c in ['c', 'C', 'z'] {
-        assert_eq!(keys.map(&ch(c)), None);
-    }
+    // The retired artwork key binds nothing; `c`/`C` are queue-panel keys now.
+    assert_eq!(keys.map(&ch('z')), None);
+    assert_eq!(keys.map(&ch('c')), Some(roock::input::Action::ToggleMark));
+    assert_eq!(keys.map(&ch('C')), Some(roock::input::Action::ClearQueue));
     for mode in VisMode::ALL {
         let name = format!("{mode:?}").to_lowercase();
         let cli = roock::cli::Cli::try_parse_from(["roock", "--visualizer", &name]).unwrap();
@@ -310,13 +311,13 @@ fn help_scrolls_to_last_row_at_spec_sizes() {
             render(&app, w, h);
         }
         let t = render(&app, w, h);
-        assert!(t.contains(last) && t.contains("/55 ↑ "), "{w}x{h}: {t}");
+        assert!(t.contains(last) && t.contains("/56 ↑ "), "{w}x{h}: {t}");
         assert!(!t.contains("PLAYBACK"));
 
         // Clamped, so one ↑ scrolls straight away.
         scroll(&mut app, &ch('k'));
         let t = render(&app, w, h);
-        assert!(!t.contains(last) && t.contains("/55 ↑↓"), "{t}");
+        assert!(!t.contains(last) && t.contains("/56 ↑↓"), "{t}");
 
         scroll(&mut app, &key(KeyCode::Home));
         assert!(render(&app, w, h).contains("PLAYBACK"));
@@ -328,7 +329,7 @@ fn help_scrolls_to_last_row_at_spec_sizes() {
     app.show_help = true;
     let t = render(&app, 110, 32);
     assert!(
-        t.contains("PLAYBACK") && t.contains(last) && !t.contains("/55"),
+        t.contains("PLAYBACK") && t.contains(last) && !t.contains("/56"),
         "{t}"
     );
     scroll(&mut app, &key(KeyCode::End));

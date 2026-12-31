@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::audio::queue::Queue;
+use crate::audio::queue::{AddReport, Queue, Removal};
 use crate::audio::{AudioHandle, buffer};
 use crate::cli::Cli;
 use crate::config::{self, Config};
@@ -64,6 +64,82 @@ pub struct App {
     pub library: crate::ui::library::LibraryBrowser,
     /// Whether the current track is a favorite.
     pub now_playing_favorite: bool,
+    /// Marked queue items (by path, so marks survive reordering).
+    pub queue_marks: std::collections::HashSet<PathBuf>,
+    /// "Clear queue?" y/n prompt is open; it takes the next key.
+    pub confirm_clear: bool,
+}
+
+impl App {
+    /// Indices of marked queue items, ascending.
+    pub fn queue_marked(&self) -> Vec<usize> {
+        if self.queue_marks.is_empty() {
+            return Vec::new();
+        }
+        let items = self.queue.items.iter().enumerate();
+        items
+            .filter(|(_, t)| self.queue_marks.contains(&t.path))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Tracks a clear would remove (all but the current one).
+    pub fn clearable(&self) -> usize {
+        let keep = self
+            .queue
+            .current
+            .is_some_and(|c| c < self.queue.items.len());
+        self.queue.items.len() - usize::from(keep)
+    }
+}
+
+fn songs(n: usize) -> String {
+    format!("{n} song{}", if n == 1 { "" } else { "s" })
+}
+
+/// `Added 12 songs to queue · 3 already queued · 2 skipped` (`next`: up next, with moves).
+pub fn add_status(r: AddReport, skipped: usize, next: bool) -> String {
+    let mut parts = Vec::new();
+    let place = if next { "up next" } else { "to queue" };
+    if r.added > 0 || r.moved == 0 {
+        parts.push(if r.added > 0 {
+            format!("Added {} {place}", songs(r.added))
+        } else {
+            "Nothing added".into()
+        });
+    }
+    if r.moved > 0 {
+        parts.push(format!("moved {} up next", r.moved));
+    }
+    if r.already > 0 {
+        parts.push(format!("{} already queued", r.already));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    let mut s = parts.join(" · ");
+    if let Some(c) = s.get(..1) {
+        s = c.to_uppercase() + &s[1..];
+    }
+    s
+}
+
+/// What a removal holds: `'Title'` or `3 songs`.
+fn removal_subject(r: &Removal) -> String {
+    if r.len() == 1 {
+        format!("'{}'", r.first_title())
+    } else {
+        songs(r.len())
+    }
+}
+
+/// `· u restores it` / `· u restores them`: says what undo will bring back.
+fn undo_hint(r: &Removal) -> &'static str {
+    if r.len() == 1 {
+        " · u restores it"
+    } else {
+        " · u restores them"
+    }
 }
 
 impl App {
@@ -103,6 +179,8 @@ enum ImportMsg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImportMode {
     Enqueue,
+    /// Collect tracks, then insert them after the current track.
+    PlayNext,
     /// Replace queue; autoplay first track when true.
     Replace(bool),
     /// Collect tracks, then open the add-to-playlist picker.
@@ -115,8 +193,10 @@ struct Import {
     rx: Receiver<ImportMsg>,
     mode: ImportMode,
     first_batch: bool,
-    /// Tracks gathered for `ImportMode::Playlist`.
+    /// Tracks gathered for `ImportMode::Playlist` and `ImportMode::PlayNext`.
     collected: Vec<TrackInfo>,
+    /// Queue additions so far (`ImportMode::Enqueue`).
+    report: AddReport,
 }
 
 fn spawn_import(paths: Vec<PathBuf>, recursive: bool) -> Receiver<ImportMsg> {
@@ -214,7 +294,36 @@ impl Runtime {
             mode,
             first_batch: true,
             collected: Vec::new(),
+            report: AddReport::default(),
         });
+    }
+
+    /// Answer to the "Clear queue?" prompt: `y` clears, any other key cancels.
+    fn confirm_clear(&mut self, key: &KeyEvent) {
+        let app = &mut self.app;
+        app.confirm_clear = false;
+        if !matches!(key.code, KeyCode::Char('y' | 'Y')) {
+            app.status = Some("Clear cancelled · no change".into());
+            return;
+        }
+        let keep = app.queue.current.filter(|&c| c < app.queue.items.len());
+        let kept = keep.map(|c| app.queue.items[c].title.clone());
+        let n = app.queue.clear_except(keep, app.queue_cursor);
+        app.queue_cursor = 0;
+        app.queue_marks.clear();
+        let kept = kept.map(|t| format!(" · kept '{t}'")).unwrap_or_default();
+        let hint = app.queue.undo.as_ref().map_or("", undo_hint);
+        app.status = Some(format!("Cleared {}{kept}{hint}", songs(n)));
+    }
+
+    /// Queue additions from the library or browser; dedupes and reports.
+    fn add_to_queue(&mut self, tracks: Vec<TrackInfo>, skipped: usize, next: bool) {
+        let r = if next {
+            self.app.queue.play_next(tracks)
+        } else {
+            self.app.queue.enqueue(tracks)
+        };
+        self.app.status = Some(add_status(r, skipped, next));
     }
 
     fn handle_action(&mut self, action: Action) {
@@ -338,17 +447,53 @@ impl Runtime {
             Action::Top => app.queue_cursor = 0,
             Action::Bottom => app.queue_cursor = len.saturating_sub(1),
             Action::RemoveFromQueue if len > 0 => {
-                let i = app.queue_cursor.min(len - 1);
-                let was_current = app.queue.current == Some(i);
-                app.queue.remove(i);
-                app.queue_cursor = i.min(app.queue.items.len().saturating_sub(1));
-                if was_current {
+                let marked = app.queue_marked();
+                let targets = if marked.is_empty() {
+                    vec![app.queue_cursor.min(len - 1)]
+                } else {
+                    marked
+                };
+                let was_current = app.queue.current.is_some_and(|c| targets.contains(&c));
+                let cursor = app.queue_cursor;
+                let n = app.queue.remove_many(&targets, cursor, false);
+                let before = targets.iter().filter(|&&i| i < cursor).count();
+                app.queue_cursor = (cursor - before).min(app.queue.items.len().saturating_sub(1));
+                app.queue_marks.clear();
+                if let Some(u) = &app.queue.undo {
+                    app.status = Some(format!("Removed {}{}", removal_subject(u), undo_hint(u)));
+                }
+                if was_current && n > 0 {
                     self.stop();
                     self.app.now_playing = None;
                     self.app.stream = None;
                 }
             }
             Action::RemoveFromQueue => {}
+            Action::ToggleMark | Action::UndoRemove | Action::ClearQueue
+                if app.fullscreen || app.focus != Panel::Queue => {}
+            Action::ToggleMark if len > 0 => {
+                let i = app.queue_cursor.min(len - 1);
+                let p = app.queue.items[i].path.clone();
+                if !app.queue_marks.remove(&p) {
+                    app.queue_marks.insert(p);
+                }
+                app.queue_cursor = (i + 1).min(len - 1);
+            }
+            Action::ToggleMark => {}
+            Action::UndoRemove => {
+                let what = app.queue.undo.as_ref().map(removal_subject);
+                match (app.queue.undo_remove(), what) {
+                    (Some((_, cursor)), Some(what)) => {
+                        app.queue_cursor = cursor;
+                        app.status = Some(format!("Restored {what}"));
+                    }
+                    _ => app.status = Some("Nothing to undo in the queue".into()),
+                }
+            }
+            Action::ClearQueue => match app.clearable() {
+                0 => app.status = Some("Nothing to clear".into()),
+                _ => app.confirm_clear = true,
+            },
             Action::MoveUp | Action::MoveDown if len > 1 => {
                 let from = app.queue_cursor.min(len - 1);
                 let to = if action == Action::MoveUp {
@@ -444,9 +589,15 @@ impl Runtime {
                     self.app.status = Some(format!("Queueing {} item(s)…", paths.len()));
                     self.start_import(paths, true, ImportMode::Enqueue);
                 }
+                BrowserOutcome::PlayNext(paths) => {
+                    self.app.config.last_dir = Some(cwd);
+                    self.app.status = Some(format!("Queueing {} item(s) up next…", paths.len()));
+                    self.start_import(paths, true, ImportMode::PlayNext);
+                }
                 BrowserOutcome::Replace(paths) => {
                     self.app.config.last_dir = Some(cwd);
                     self.app.browser = None;
+                    self.app.queue_marks.clear();
                     self.start_import(paths, true, ImportMode::Replace(true));
                 }
                 BrowserOutcome::AddToPlaylist(paths) => {
@@ -456,6 +607,10 @@ impl Runtime {
                     self.start_import(paths, true, ImportMode::Playlist);
                 }
             }
+            return;
+        }
+        if self.app.confirm_clear {
+            self.confirm_clear(&key);
             return;
         }
         if key.code == KeyCode::Esc
@@ -497,12 +652,16 @@ impl Runtime {
                 }
                 LibOutcome::Play { tracks, start } => {
                     self.app.queue.replace(tracks);
+                    self.app.queue_marks.clear();
                     self.play_index(start);
                     return;
                 }
                 LibOutcome::Enqueue(tracks) => {
-                    self.app.status = Some(format!("Queued {} track(s)", tracks.len()));
-                    self.app.queue.add(tracks);
+                    self.add_to_queue(tracks, 0, false);
+                    return;
+                }
+                LibOutcome::PlayNext(tracks) => {
+                    self.add_to_queue(tracks, 0, true);
                     return;
                 }
                 LibOutcome::ImportPaths(paths) => {
@@ -613,12 +772,14 @@ impl Runtime {
                     if let Err(e) = self.db.upsert_tracks(&tracks) {
                         tracing::warn!("library upsert: {e:#}");
                     }
-                    if imp.mode == ImportMode::Playlist {
+                    if matches!(imp.mode, ImportMode::Playlist | ImportMode::PlayNext) {
                         imp.collected.extend(tracks);
                     } else if matches!(imp.mode, ImportMode::Replace(_)) && imp.first_batch {
                         self.app.queue.replace(tracks);
                         self.app.queue_cursor = 0;
                         play_first = imp.mode == ImportMode::Replace(true);
+                    } else if imp.mode == ImportMode::Enqueue {
+                        imp.report.merge(self.app.queue.enqueue(tracks));
                     } else {
                         self.app.queue.add(tracks);
                     }
@@ -644,11 +805,21 @@ impl Runtime {
                         {
                             self.app.status = Some(s);
                         }
+                    } else if imp.mode == ImportMode::Enqueue && !cancelled && found > 0 {
+                        self.app.status = Some(add_status(imp.report, skipped, false));
+                    } else if imp.mode == ImportMode::PlayNext && !cancelled && found > 0 {
+                        // Whole scan at once, so the picks stay in scan order up next.
+                        let tracks = std::mem::take(&mut imp.collected);
+                        let r = self.app.queue.play_next(tracks);
+                        self.app.status = Some(add_status(r, skipped, true));
                     } else {
                         self.app.status = Some(if cancelled {
                             format!("Scan cancelled ({found} tracks)")
                         } else if found == 0 {
-                            "No playable audio files found".into()
+                            match skipped {
+                                0 => "No playable audio files found".into(),
+                                n => format!("No playable audio files found · {n} skipped"),
+                            }
                         } else {
                             format!("Added {found} track(s)")
                         });
@@ -1097,5 +1268,210 @@ mod tests {
         assert_eq!(rt.app.status.as_deref(), Some("Scan cancelled · no change"));
         assert!(!rt.app.library.is_prompting());
         assert!(rt.db.playlists().unwrap().is_empty());
+    }
+
+    fn titles(rt: &Runtime) -> Vec<String> {
+        rt.app.queue.items.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// Queue of `n` tracks named "0".."n-1", track `cur` current, queue panel focused.
+    fn queued(n: usize, cur: usize) -> Runtime {
+        let mut rt = headless();
+        let tracks = (0..n)
+            .map(|i| TrackInfo {
+                path: PathBuf::from(format!("/nonexistent/roock/{i}.flac")),
+                title: i.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        rt.app.queue.replace(tracks);
+        rt.app.queue.jump(cur);
+        rt.app.now_playing = rt.app.queue.current_track().cloned();
+        rt.app.play_state = PlayState::Playing;
+        rt.app.focus = Panel::Queue;
+        rt
+    }
+
+    #[test]
+    fn queue_mark_remove_undo_keys() {
+        let mut rt = queued(6, 3);
+        rt.app.queue_cursor = 0;
+        key(&mut rt, KeyCode::Char('c')); // marks 0, cursor 1
+        key(&mut rt, KeyCode::Down);
+        key(&mut rt, KeyCode::Insert); // marks 2, cursor 3
+        assert_eq!(rt.app.queue_marked(), [0, 2]);
+        key(&mut rt, KeyCode::Char('d'));
+        assert_eq!(titles(&rt), ["1", "3", "4", "5"]);
+        assert_eq!(rt.app.queue.current, Some(1), "current remapped");
+        assert_eq!(rt.app.queue_cursor, 1, "cursor stays on '3'");
+        assert!(rt.app.queue_marks.is_empty());
+        assert_eq!(rt.app.play_state, PlayState::Playing);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Removed 2 songs · u restores them")
+        );
+        key(&mut rt, KeyCode::Char('u'));
+        assert_eq!(titles(&rt), ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!((rt.app.queue.current, rt.app.queue_cursor), (Some(3), 3));
+        assert_eq!(rt.app.status.as_deref(), Some("Restored 2 songs"));
+        key(&mut rt, KeyCode::Char('u'));
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Nothing to undo in the queue")
+        );
+        // No marks: `d` removes the cursor item; removing the playing track stops.
+        key(&mut rt, KeyCode::Char('d'));
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Removed '3' · u restores it")
+        );
+        assert_eq!(rt.app.play_state, PlayState::Stopped);
+        assert!(rt.app.now_playing.is_none());
+        key(&mut rt, KeyCode::Char('u'));
+        assert_eq!(titles(&rt), ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(rt.app.queue.current, Some(3));
+    }
+
+    #[test]
+    fn queue_keys_do_nothing_outside_the_queue_panel() {
+        let mut rt = queued(4, 1);
+        rt.app.focus = Panel::Listening;
+        for c in ['c', 'u', 'C'] {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        assert!(rt.app.queue_marks.is_empty() && !rt.app.confirm_clear);
+        // Typing in library search never reaches the queue keys.
+        rt.app.focus = Panel::Library;
+        key(&mut rt, KeyCode::Char('/'));
+        for c in "cuCde".chars() {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        assert_eq!(rt.app.library.search.as_deref(), Some("cuCde"));
+        assert_eq!(rt.app.queue.items.len(), 4);
+        assert!(!rt.app.confirm_clear);
+    }
+
+    #[test]
+    fn clear_queue_confirm_keeps_playing_track_and_undoes() {
+        let mut rt = queued(5, 2);
+        key(&mut rt, KeyCode::Char('C'));
+        assert!(rt.app.confirm_clear);
+        key(&mut rt, KeyCode::Char('n'));
+        assert!(!rt.app.confirm_clear);
+        assert_eq!(rt.app.queue.items.len(), 5);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Clear cancelled · no change")
+        );
+        key(&mut rt, KeyCode::Char('C'));
+        // The prompt takes the key: `q` cancels instead of quitting.
+        key(&mut rt, KeyCode::Char('q'));
+        assert!(!rt.app.should_quit && rt.app.queue.items.len() == 5);
+        key(&mut rt, KeyCode::Char('C'));
+        key(&mut rt, KeyCode::Char('y'));
+        assert_eq!(titles(&rt), ["2"]);
+        assert_eq!(rt.app.queue.current, Some(0));
+        assert_eq!(rt.app.play_state, PlayState::Playing);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Cleared 4 songs · kept '2' · u restores them")
+        );
+        key(&mut rt, KeyCode::Char('u'));
+        assert_eq!(titles(&rt), ["0", "1", "2", "3", "4"]);
+        assert_eq!(rt.app.queue.current, Some(2));
+        // Only the playing track left: nothing to clear.
+        let mut rt = queued(1, 0);
+        key(&mut rt, KeyCode::Char('C'));
+        assert!(!rt.app.confirm_clear);
+        assert_eq!(rt.app.status.as_deref(), Some("Nothing to clear"));
+    }
+
+    #[test]
+    fn browser_play_next_folder_and_enqueue_dedupe() {
+        let t = folder();
+        let mut rt = headless();
+        let extra = TrackInfo::from_path(t.path().join("sub/1.wav"));
+        let now = TrackInfo::from_path("/nonexistent/roock/now.flac");
+        rt.app.queue.replace(vec![now, extra]);
+        rt.app.queue.jump(0);
+        rt.app.browser = Some(FileBrowser::new(t.path().into(), false));
+        key(&mut rt, KeyCode::Char('h'));
+        key(&mut rt, KeyCode::Char('e'));
+        wait_import(&mut rt);
+        let names: Vec<_> = rt
+            .app
+            .queue
+            .items
+            .iter()
+            .map(|t| t.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["now.flac", "2.wav", "10.wav", "1.wav"]);
+        // 2 = notes.txt + the hidden folder; "1" was queued, so it moved up next.
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Added 2 songs up next · moved 1 up next · 2 skipped")
+        );
+        // Append the same folder again: everything is already queued.
+        let b = rt.app.browser.as_mut().unwrap();
+        assert_eq!(b.current().map(|e| e.path.as_path()), Some(t.path()));
+        key(&mut rt, KeyCode::Char('a'));
+        wait_import(&mut rt);
+        assert_eq!(rt.app.queue.items.len(), 4);
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Nothing added · 3 already queued · 2 skipped")
+        );
+    }
+
+    #[test]
+    fn library_play_next_key_and_playlist_export_kept() {
+        let t = folder();
+        let mut rt = queued(2, 0);
+        rt.start_import(vec![t.path().into()], true, ImportMode::Playlist);
+        wait_import(&mut rt);
+        for c in "Mix".chars() {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        key(&mut rt, KeyCode::Enter);
+        rt.app.queue.replace(Vec::new());
+        rt.app
+            .queue
+            .add(vec![TrackInfo::from_path("/nonexistent/roock/now.flac")]);
+        rt.app.queue.jump(0);
+        // All tracks: `e` plays the cursor track next.
+        rt.app.focus = Panel::Library;
+        rt.app.library = Default::default();
+        rt.app.library.refresh(&rt.db);
+        key(&mut rt, KeyCode::Enter);
+        key(&mut rt, KeyCode::Char('e'));
+        assert_eq!(rt.app.queue.items.len(), 2);
+        assert_eq!(rt.app.status.as_deref(), Some("Added 1 song up next"));
+        // Inside a playlist `e` still opens Export; `E` plays next.
+        key(&mut rt, KeyCode::Esc);
+        for _ in 0..7 {
+            key(&mut rt, KeyCode::Down);
+        }
+        key(&mut rt, KeyCode::Enter); // Playlists
+        key(&mut rt, KeyCode::Enter); // Mix
+        key(&mut rt, KeyCode::Char('e'));
+        assert!(rt.app.library.is_prompting(), "export prompt");
+        key(&mut rt, KeyCode::Esc);
+        for _ in 0..3 {
+            key(&mut rt, KeyCode::Char('c'));
+        }
+        key(&mut rt, KeyCode::Char('E'));
+        // The track `e` queued above moves up next; the other two are added.
+        assert_eq!(rt.app.queue.items.len(), 4, "{:?}", titles(&rt));
+        assert_eq!(
+            rt.app.status.as_deref(),
+            Some("Added 2 songs up next · moved 1 up next")
+        );
+        assert_eq!(rt.app.queue.current, Some(0));
+        let names: Vec<_> = rt.app.queue.items[1..]
+            .iter()
+            .map(|t| t.path.strip_prefix(t.path.parent().unwrap()).unwrap())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["2.wav", "10.wav", "1.wav"], "playlist order");
     }
 }

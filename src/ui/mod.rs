@@ -53,6 +53,16 @@ const HINTS: [(&str, &str); 7] = [
     ("Q", "Quit"),
     ("V", "Visualizer"),
 ];
+/// Footer while the queue panel has focus; Move and Back drop first. Keys are case-sensitive
+/// (`c` mark, `C` clear).
+const QUEUE_HINTS: [(&str, &str); 6] = [
+    ("d", "Remove"),
+    ("c", "Mark"),
+    ("u", "Undo"),
+    ("C", "Clear"),
+    ("K/J", "Move"),
+    ("Esc", "Back"),
+];
 
 /// Theme for the app's configured name, downgraded to the terminal's color depth.
 pub fn current_theme(app: &App) -> Theme {
@@ -244,18 +254,31 @@ fn header(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
     }
 }
 
-/// `╰─ [O] Open [SPACE] Play … ──╯` (§4.8): hints drop from the end until they fit.
-fn footer(buf: &mut Buffer, a: Rect, theme: &Theme) {
+/// `╰─ [O] Open [SPACE] Play … ──╯` (§4.8): hints drop from the end until they fit. A focused
+/// queue shows its own keys.
+fn footer(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
     let (y, rule) = (a.bottom() - 1, theme.fg(theme.rule));
     hline(buf, a.x, y, a.width, "─", rule);
     put(buf, a.x, y, "╰", 1, rule);
     put(buf, a.right() - 1, y, "╯", 1, rule);
+    let queue = app.focus == Panel::Queue && !app.fullscreen;
+    let marked = if queue { app.queue_marked().len() } else { 0 };
+    let mark = format!("Mark ✓{marked}");
+    let mut hints: Vec<(&str, &str)> = if queue {
+        QUEUE_HINTS.to_vec()
+    } else {
+        HINTS.to_vec()
+    };
+    // The compact layout has no queue title row, so the mark count rides on the Mark hint.
+    if marked > 0 {
+        hints[1].1 = &mark;
+    }
     let room = (a.width as usize).saturating_sub(6);
     let mut used = 0;
     let mut x = a.x + 3;
-    for (i, (k, d)) in HINTS.iter().enumerate() {
+    for (i, (k, d)) in hints.iter().enumerate() {
         let gap = (i > 0) as usize;
-        let n = gap + k.len() + 2 + 1 + d.len();
+        let n = gap + width(k) + 2 + 1 + width(d);
         if used + n > room {
             break;
         }
@@ -389,7 +412,7 @@ fn draw_full(frame: &mut Frame, a: Rect, app: &App, theme: &Theme) {
         outer_frame(buf, a, &[rule1], theme);
     }
     header(buf, a, app, theme);
-    footer(buf, a, theme);
+    footer(buf, a, app, theme);
     transport(buf, ix, rule1 + 1, iw, app, theme, true);
 
     let lib = app.focus == Panel::Library;
@@ -464,7 +487,7 @@ fn draw_compact(frame: &mut Frame, a: Rect, app: &App, theme: &Theme) {
     let rules = [t1 - 1];
     outer_frame(buf, a, if two { &rules } else { &[] }, theme);
     header(buf, a, app, theme);
-    footer(buf, a, theme);
+    footer(buf, a, app, theme);
     transport(buf, ix, t1, iw, app, theme, two);
     if let Some(s) = &status {
         status_row(buf, ix, a.y + 2, iw, s, theme);
@@ -590,6 +613,16 @@ fn draw_fullscreen(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
 }
 
 fn status_text(app: &App) -> Option<String> {
+    if app.confirm_clear {
+        let keep = if app.queue.current_track().is_some() {
+            ", keep the playing track"
+        } else {
+            ""
+        };
+        let n = app.clearable();
+        let s = if n == 1 { "" } else { "s" };
+        return Some(format!("Clear queue: remove {n} song{s}{keep}? (y/n)"));
+    }
     let scan = app
         .scanning
         .map(|(v, f)| format!("⟳ Scanning… {v} visited · {f} found"));
@@ -647,7 +680,10 @@ fn queue_section(buf: &mut Buffer, r: Rect, app: &App, theme: &Theme) {
         return;
     }
     let label = format!("QUEUE · {}", app.queue.items.len());
-    section_label(buf, r, &label, None, app.focus == Panel::Queue, theme);
+    let marked = app.queue_marked().len();
+    let marks = format!("✓{marked} marked");
+    let right = (marked > 0).then(|| (marks.as_str(), theme.fg(theme.accent)));
+    section_label(buf, r, &label, right, app.focus == Panel::Queue, theme);
     let rows = Rect {
         y: r.y + 1,
         height: r.height - 1,
@@ -681,6 +717,7 @@ fn queue_list(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     {
         let y = area.y + row as u16;
         let cur = app.queue.current == Some(i);
+        let marked = app.queue_marks.contains(&t.path);
         let dur = t.duration.map(fmt_dur).unwrap_or_default();
         let text = match &t.artist {
             Some(a) => format!("{} — {a}", t.title),
@@ -698,12 +735,18 @@ fn queue_list(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 hl,
             );
             (hl, hl)
-        } else if cur {
+        } else if cur || marked {
             (theme.bold(theme.accent), theme.muted())
         } else {
             (theme.fg(theme.fg), theme.muted())
         };
-        put(buf, area.x, y, if cur { "▶ " } else { "  " }, w, ts);
+        let mark = match (marked, cur) {
+            (true, true) => "✓▶",
+            (true, false) => "✓ ",
+            (false, true) => "▶ ",
+            (false, false) => "  ",
+        };
+        put(buf, area.x, y, mark, w, ts);
         put(buf, area.x + 2, y, &fit(&text, room), room, ts);
         let dw = width(&dur) as u16;
         if dw + 3 <= area.width {

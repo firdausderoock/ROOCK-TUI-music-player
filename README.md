@@ -90,13 +90,25 @@ Visualizers (cycle order for `V`): `orbit` (default), `spectrum waveform mirror 
 | Tab / Shift+Tab | switch panel | ? | help |
 | Q / Ctrl+C | quit | | |
 
-File browser: ↑↓ move, Enter play/open, ← parent, Space select, `a` enqueue, `p` add to playlist (a folder is
+Queue panel (Shift+Tab from the listening view, or ↑/↓): `d`/Del removes the marked items, or the cursor item when
+none are marked; `c`/Insert marks an item (✓, count in the title); `K`/`J` move; `u` undoes the last remove or
+clear (one level, back at the original positions); `C` clears everything except the playing track after a y/n.
+Removing the playing track stops playback. The footer lists these keys while the queue has focus.
+
+Play next: `e` in library track lists and in the file browser puts the marked tracks (or the cursor track, or a
+folder scanned recursively) right after the current track, in on-screen order, so they play next even with
+shuffle on. Inside a playlist `e` stays Export; use `E` there (`E` also works everywhere else). Adding to the queue
+skips files that are already queued (same file, symlinks resolved), and play next moves them up next instead of
+duplicating them. The status line reports the result, e.g. `Added 12 songs to queue · 3 already queued · 2 skipped`
+(skipped = unsupported, hidden or unreadable files in a scanned folder).
+
+File browser: ↑↓ move, Enter play/open, ← parent, Space select, `a` enqueue, `e` play next, `p` add to playlist (a folder is
 scanned recursively like the library: audio only, hidden skipped; Esc cancels the scan), `A` select all,
 `.` hidden files, `/` filter, `~` home, `\` root (Windows: drive list), Esc close. Typing in the browser never
 triggers playback keys.
 
 Library panel (Tab): views All tracks · Albums · Artists · Genres · Folders · Favorites · Recent · Playlists.
-Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `s` sort. Playlists: `n` new,
+Enter opens/plays, Esc/← back, `a`/`A` enqueue one/all, `e`/`E` play next, `s` sort. Playlists: `n` new,
 `r` rename, `x` delete, `D` remove item, `K`/`J` reorder, `w` save queue as playlist, `e` export M3U8,
 `i` import M3U/M3U8. `/` live search (title, artist, album, genre, path); search and name prompts take every key.
 
@@ -158,9 +170,10 @@ Visualizer latency ≈ FFT window/2 (≈43 ms at 4096 / 48 kHz) + one DSP tick +
   ```
 
   Actions: `quit play_pause stop next previous seek_back seek_forward seek_back_long seek_forward_long
-  volume_up volume_down mute visualizer fullscreen theme shuffle repeat open remove move_up move_down
-  favorite search help`. `artwork` is retired: old configs still load and the entry is ignored. Keys: a character,
-  `space enter esc tab up down left right pageup pagedown home end delete backspace f1…f12`, with optional
+  volume_up volume_down mute visualizer fullscreen theme shuffle repeat open remove mark undo_remove clear_queue
+  move_up move_down favorite search help`. `mark`, `undo_remove` and `clear_queue` act only while the queue
+  panel has focus. `artwork` is retired: old configs still load and the entry is ignored. Keys: a character,
+  `space enter esc tab up down left right pageup pagedown home end delete insert backspace f1…f12`, with optional
   `ctrl+ alt+ shift+`. Bad entries are logged and skipped.
 - Log: `roock.log` in the platform data dir (never printed into the TUI).
 - ROOCK never modifies or deletes your music files; the library stores paths only.

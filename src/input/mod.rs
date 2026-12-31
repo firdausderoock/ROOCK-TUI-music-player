@@ -32,6 +32,12 @@ pub enum Action {
     Top,
     Bottom,
     RemoveFromQueue,
+    /// Queue panel: mark / unmark the item under the cursor.
+    ToggleMark,
+    /// Queue panel: put back the last removal or clear.
+    UndoRemove,
+    /// Queue panel: ask, then remove everything but the playing track.
+    ClearQueue,
     /// Move queue item under cursor up/down.
     MoveUp,
     MoveDown,

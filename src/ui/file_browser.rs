@@ -28,6 +28,8 @@ pub enum BrowserOutcome {
     Close,
     /// Files and/or directories to append to the queue (dirs are scanned recursively by the app).
     Enqueue(Vec<PathBuf>),
+    /// Same, inserted after the current track.
+    PlayNext(Vec<PathBuf>),
     /// Same, but replace the queue and start playing.
     Replace(Vec<PathBuf>),
     /// Files and/or directories to add to a playlist (dirs scanned recursively by the app).
@@ -251,6 +253,13 @@ impl FileBrowser {
                 self.selected.clear();
                 if !t.is_empty() {
                     return BrowserOutcome::Enqueue(t);
+                }
+            }
+            KeyCode::Char('e' | 'E') => {
+                let t = self.targets();
+                self.selected.clear();
+                if !t.is_empty() {
+                    return BrowserOutcome::PlayNext(t);
                 }
             }
             KeyCode::Char('p') => {
@@ -495,7 +504,7 @@ pub fn render(frame: &mut Frame, area: Rect, b: &FileBrowser, theme: &Theme) {
     frame.render_widget(Paragraph::new(lines), inner);
     // Footer hints + selection count.
     let count = format!(" {} selected ", b.selected.len());
-    let hints = "[Enter] Play/Open [Space] Select [a] Enqueue [p] Playlist [A] All [.] Hidden [/] Filter [~] Home [Esc] Close";
+    let hints = "[Enter] Play/Open [Space] Select [a] Enqueue [e] Play next [p] Playlist [A] All [.] Hidden [/] Filter [~] Home [Esc] Close";
     // §4.8: 1-cell pad on each side; the count's trailing space is the right pad.
     let hint_w = w.saturating_sub(1 + width(&count));
     let footer = Line::from(vec![

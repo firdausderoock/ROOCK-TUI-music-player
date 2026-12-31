@@ -51,6 +51,9 @@ pub fn map_key(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('s' | 'S') => ToggleShuffle,
         KeyCode::Char('r' | 'R') => CycleRepeat,
         KeyCode::Char('d' | 'D') | KeyCode::Delete => RemoveFromQueue,
+        KeyCode::Char('c') | KeyCode::Insert => ToggleMark,
+        KeyCode::Char('u') => UndoRemove,
+        KeyCode::Char('C') => ClearQueue,
         KeyCode::Char('b' | 'B') => ToggleFavorite,
         KeyCode::Char('/') => Search,
         KeyCode::Tab => FocusNext,
@@ -87,6 +90,9 @@ pub const ACTION_NAMES: &[(&str, Action)] = &[
     ("repeat", Action::CycleRepeat),
     ("open", Action::OpenBrowser),
     ("remove", Action::RemoveFromQueue),
+    ("mark", Action::ToggleMark),
+    ("undo_remove", Action::UndoRemove),
+    ("clear_queue", Action::ClearQueue),
     ("move_up", Action::MoveUp),
     ("move_down", Action::MoveDown),
     ("favorite", Action::ToggleFavorite),
@@ -131,6 +137,7 @@ pub fn parse_key(spec: &str) -> Option<(KeyCode, KeyModifiers)> {
         "home" => KeyCode::Home,
         "end" => KeyCode::End,
         "delete" | "del" => KeyCode::Delete,
+        "insert" | "ins" => KeyCode::Insert,
         "backspace" => KeyCode::Backspace,
         f if f.len() > 1 && f.starts_with('f') => KeyCode::F(f[1..].parse().ok()?),
         _ => {
@@ -235,6 +242,10 @@ mod tests {
         assert_eq!(k(KeyCode::Char('?'), s), Some(ToggleHelp));
         assert_eq!(k(KeyCode::BackTab, s), Some(FocusPrev));
         assert_eq!(k(KeyCode::Delete, n), Some(RemoveFromQueue));
+        assert_eq!(k(KeyCode::Char('c'), n), Some(ToggleMark));
+        assert_eq!(k(KeyCode::Insert, n), Some(ToggleMark));
+        assert_eq!(k(KeyCode::Char('u'), n), Some(UndoRemove));
+        assert_eq!(k(KeyCode::Char('C'), s), Some(ClearQueue));
         assert_eq!(k(KeyCode::Char('a'), n), None);
         assert_eq!(k(KeyCode::Char('x'), c), None);
         let mut rel = KeyEvent::new(KeyCode::Char('q'), n);
@@ -259,6 +270,7 @@ mod tests {
             Some((KeyCode::Char('+'), KeyModifiers::CONTROL))
         );
         assert_eq!(parse_key("f5"), Some((KeyCode::F(5), n)));
+        assert_eq!(parse_key("insert"), Some((KeyCode::Insert, n)));
         assert_eq!(parse_key("hyper+x"), None);
         assert_eq!(parse_key("xy"), None);
 

@@ -142,13 +142,44 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     } else {
         format!("Vol {}%", app.config.volume)
     };
-    let hints = if compact {
-        "Space Play   N Next   ? Help"
+    // (text, priority): lowest priority drops first until the row fits beside the volume.
+    let (hints, gap): (&[(&str, u8)], &str) = if compact {
+        (
+            &[
+                ("Space Play", 0),
+                ("N Next", 3),
+                ("Shift+Tab Queue", 1),
+                ("? Help", 2),
+            ],
+            "   ",
+        )
     } else {
-        "Space Play / Pause    N Next    Tab Library    T Theme"
+        (
+            &[
+                ("Space Play / Pause", 0),
+                ("N Next", 2),
+                ("Shift+Tab Queue", 1),
+                ("Tab Library", 3),
+                ("T Theme", 4),
+            ],
+            "    ",
+        )
     };
-    let limit = w as usize - volume.len() - 1;
-    put(buf, x, bar + 2, &fit(hints, limit), limit, muted);
+    let limit = (w as usize).saturating_sub(volume.len() + 1);
+    let mut keep = hints.len() as u8;
+    let hints = loop {
+        let row: Vec<&str> = hints
+            .iter()
+            .filter(|(_, p)| *p < keep)
+            .map(|(s, _)| *s)
+            .collect();
+        let row = row.join(gap);
+        if width(&row) <= limit || keep <= 1 {
+            break row;
+        }
+        keep -= 1;
+    };
+    put(buf, x, bar + 2, &fit(&hints, limit), limit, muted);
     put(
         buf,
         right - volume.len() as u16,

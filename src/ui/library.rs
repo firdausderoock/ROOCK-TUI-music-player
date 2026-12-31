@@ -13,7 +13,9 @@
 //! - `Esc` `Backspace` (`← h` below the top level): back. At the top level `Esc`/`Backspace` do
 //!   nothing; `← h` fall through to seek.
 //! - Track lists (incl. search results): `Enter` play list from cursor, `a` enqueue track, `A`
-//!   enqueue all listed, `p` add track to a playlist (picker prompt), `s` sort (All tracks only).
+//!   enqueue all listed, `e`/`E` play the marked tracks (or the cursor track) next (inside a
+//!   playlist only `E`: `e` is Export there), `p` add track to a playlist (picker prompt), `s`
+//!   sort (All tracks only).
 //! - Playlists list: `n` new, `r` rename, `x`/`Del` delete (y/n confirm), `w` save queue as
 //!   playlist, `e` export selected to M3U8, `i` import M3U/M3U8 into the queue.
 //! - Inside a playlist: `D`/`Del` remove item, `K`/`J` move item up/down, `w`, `e`, `i` as above.
@@ -119,6 +121,8 @@ pub enum LibOutcome {
     },
     /// Append to the queue.
     Enqueue(Vec<TrackInfo>),
+    /// Insert after the current track.
+    PlayNext(Vec<TrackInfo>),
     /// Import an M3U/M3U8 file into the queue (app scans the paths).
     ImportPaths(Vec<PathBuf>),
     /// One-line message for the status bar.
@@ -718,6 +722,19 @@ impl LibraryBrowser {
                 LibOutcome::Enqueue(self.tracks.clone())
             }
             KeyCode::Char('A') => LibOutcome::None,
+            // Inside a playlist `e` is Export; `E` plays next everywhere.
+            KeyCode::Char('e') if self.playlist_id().is_some() && self.search.is_none() => {
+                return None;
+            }
+            KeyCode::Char('e' | 'E') => {
+                let marked = self.marked_tracks();
+                self.marks.clear();
+                match (marked.is_empty(), sel) {
+                    (false, _) => LibOutcome::PlayNext(marked),
+                    (true, Some(t)) => LibOutcome::PlayNext(vec![t]),
+                    (true, None) => LibOutcome::None,
+                }
+            }
             KeyCode::Char('p') => {
                 let marked = self.marked_tracks();
                 match (marked.is_empty(), sel) {
