@@ -228,11 +228,14 @@ values still load but do not replace Orbit.
 - **Console (Library, Queue or Visualizer focus):** one rounded frame. The header (brand, play state, shuffle,
   repeat) sits in the top border and key hints in the bottom border. Hairline rules split the sections:
   - **110x32 and wider (W ≥ 96):** a library sidebar (8 views and Open file or folder) above the queue, now
-    playing text, the visualizer, a 2-row transport (`VOL`, `⏮ ⏸ ⏭`, `12 / 248`) and a `›` status row.
+    playing text, the visualizer, a 2-row transport (`12 / 248`, `⏮ ⏸ ⏭`) and a `›` status row.
   - **80x20 to W 95:** the same without the sidebar. Tab shows the library list.
   - **Below 80x20:** a compact stack: now-playing line, queue, visualizer and transport. Listening also falls
     back to this below 40x12.
 - `F`: fullscreen visualizer.
+- **Volume:** `VOL 70%` (or `VOL MUTE`) has one fixed spot on every screen, including fullscreen: the
+  second-to-last row, at the right. `+`, `-` and `M` update it in place; only the help and file browser
+  overlays cover it.
 
 Design spec: [docs/design/UI_SPEC.md](docs/design/UI_SPEC.md). The PTY captures of the release binary in
 [docs/captures/](docs/captures/) (`scripts/smoke_pty.py`, text only, colors stripped) predate Orbit: they show

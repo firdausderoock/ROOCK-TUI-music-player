@@ -3,6 +3,8 @@
 //! Layouts: full (≥ 80x20), compact (smaller), fullscreen visualizer (`app.fullscreen`),
 //! and a "terminal too small" notice below 20x5. Overlays: file browser, then help on top.
 //! Cover art shows only in the full layout's Now Playing panel; compact has no room for it.
+//! The volume readout sits in one fixed cell range in every layout (`vol_rect`); text on its
+//! row stops one cell before it (`vol_room`). Overlays may cover it.
 //! Library panel (`app.focus == Panel::Library`) replaces the queue in the left column (full
 //! layout, widened to 50%) or the whole body (compact). Tab back to the queue to see it.
 
@@ -99,12 +101,60 @@ pub fn draw_with_theme(frame: &mut Frame, app: &App, theme: &Theme) {
     } else {
         draw_compact(frame, area, app, theme);
     }
+    volume(frame.buffer_mut(), app, theme);
     if let Some(b) = &app.browser {
         file_browser::render(frame, area, b, theme);
     }
     if app.show_help {
         help::render(frame, area, app, theme);
     }
+}
+
+/// `VOL 70%`, `VOL 5%`, `VOL 100%`, `VOL MUTE`, left-aligned in a fixed 8-cell field.
+const VOL_W: u16 = 8;
+
+/// Where the volume readout goes in every layout: the second-to-last row, ending 2 cells
+/// before the right edge. Fixed, so it never moves between screens or volume levels.
+pub fn vol_rect(area: Rect) -> Rect {
+    Rect::new(
+        area.right().saturating_sub(2 + VOL_W),
+        area.bottom().saturating_sub(2),
+        VOL_W,
+        1,
+    )
+}
+
+/// Width a row starting at (x, y) may use: on the volume row it stops 1 cell before it.
+fn vol_room(buf: &Buffer, x: u16, y: u16, w: u16) -> u16 {
+    let v = vol_rect(*buf.area());
+    if y == v.y {
+        w.min(v.x.saturating_sub(x + 1))
+    } else {
+        w
+    }
+}
+
+/// Drawn after the layout and before overlays. The blank cells on each side also clear the
+/// fullscreen rule under it.
+fn volume(buf: &mut Buffer, app: &App, theme: &Theme) {
+    let v = vol_rect(*buf.area());
+    let (val, st) = if app.config.muted {
+        ("MUTE".to_string(), theme.bold(theme.warning))
+    } else {
+        (
+            format!("{}%", app.config.volume.min(100)),
+            theme.bold(theme.accent),
+        )
+    };
+    put(
+        buf,
+        v.x.saturating_sub(1),
+        v.y,
+        &" ".repeat(10),
+        10,
+        Style::new(),
+    );
+    segs(buf, v.x, v.y, &[("VOL ", theme.muted()), (&val, st)]);
 }
 
 fn track(app: &App) -> Option<&TrackInfo> {
@@ -293,8 +343,11 @@ fn footer(buf: &mut Buffer, a: Rect, app: &App, theme: &Theme) {
     }
 }
 
-/// Row 1 `01:42 ━━━━●──── 04:03`; row 2 `VOL 70%   ⏮   ⏸   ⏭   12 / 248` (§4.6).
+/// Row 1 `01:42 ━━━━●──── 04:03`; row 2 `12 / 248   ⏮   ⏸   ⏭` (§4.6). A row on the volume
+/// row stops before the volume.
 fn transport(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &App, theme: &Theme, two: bool) {
+    let full_w = w;
+    let w = vol_room(buf, x, y, w);
     let dur = duration(app);
     let (el, tot) = (
         fmt_dur(app.position),
@@ -330,23 +383,27 @@ fn transport(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &App, theme: &Theme,
         return;
     }
     let y = y + 1;
-    let vol = format!("{}%", app.config.volume.min(100));
-    let (v, vs) = if app.config.muted {
-        ("MUTE", theme.bold(theme.warning))
-    } else {
-        (vol.as_str(), theme.bold(theme.accent))
-    };
-    let lw = segs(buf, x, y, &[("VOL ", theme.muted()), (v, vs)]) - x;
+    let room = vol_room(buf, x, y, full_w);
     let n = app
         .queue
         .current
         .map(|i| (i + 1).to_string())
         .unwrap_or_else(|| "–".into());
     let len = format!(" / {}", app.queue.items.len());
-    let rw = (width(&n) + width(&len)) as u16;
-    let rx = (x + w).saturating_sub(rw);
-    let mid = x + w.saturating_sub(7) / 2;
-    if mid > x + lw && mid + 8 <= rx {
+    let mut lw = (width(&n) + width(&len)) as u16;
+    if lw <= room {
+        let pos = [
+            (n.as_str(), theme.bold(theme.fg)),
+            (len.as_str(), theme.muted()),
+        ];
+        segs(buf, x, y, &pos);
+    } else {
+        lw = 0;
+    }
+    // Centred on the whole row, not the part left of the volume, so the glyphs line up with
+    // the progress bar above.
+    let mid = x + full_w.saturating_sub(7) / 2;
+    if mid > x + lw && mid + 7 <= x + room {
         let play = if app.play_state == PlayState::Playing {
             "⏸"
         } else {
@@ -366,22 +423,11 @@ fn transport(buf: &mut Buffer, x: u16, y: u16, w: u16, app: &App, theme: &Theme,
             ],
         );
     }
-    if rx > x + lw {
-        segs(
-            buf,
-            rx,
-            y,
-            &[
-                (n.as_str(), theme.bold(theme.fg)),
-                (len.as_str(), theme.muted()),
-            ],
-        );
-    }
 }
 
 /// `› message` (§4.7).
 fn status_row(buf: &mut Buffer, x: u16, y: u16, w: u16, s: &str, theme: &Theme) {
-    let w = w as usize;
+    let w = vol_room(buf, x, y, w) as usize;
     put(buf, x, y, "›", w, theme.bold(theme.accent2));
     put(
         buf,

@@ -1,6 +1,6 @@
 use super::{
     App, Frame, PlayState, Rect, RepeatMode, Theme, fit, put, status_row, status_text, track,
-    transport, visualizers, width,
+    transport, visualizers, vol_room, width,
 };
 
 /// Minimum 40×12. A tall, narrow terminal stacks Orbit above the song (study 01).
@@ -13,7 +13,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let right = area.right() - pad;
     let w = right - x;
     let top = area.y + if short { 0 } else { 2 };
-    let bar = area.bottom() - if short { 3 } else { 5 };
+    // Hints sit on the shared volume row, `H - 2`.
+    let bar = area.bottom().saturating_sub(4);
     let index = app.queue.current.unwrap_or(app.queue_cursor);
     let len = app.queue.items.len();
     let accent = theme.fg(theme.accent);
@@ -89,7 +90,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let spacious = !compact && meta.height >= 10;
     let y = meta.y + meta.height.saturating_sub(if spacious { 10 } else { 7 }) / 3;
     let mut line = |offset, s: &str, style| {
-        put(buf, meta.x, y + offset, &fit(s, room), room, style);
+        // Never spill into the transport row on the shortest terminals.
+        if y + offset < meta.bottom() {
+            put(buf, meta.x, y + offset, &fit(s, room), room, style);
+        }
     };
     if let Some(t) = track(app) {
         let heart = if app.now_playing_favorite { "♥ " } else { "" };
@@ -137,11 +141,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         line(3, &format!("by {}", crate::AUTHOR), muted);
     }
     transport(buf, x, bar, w, app, theme, false);
-    let volume = if app.config.muted {
-        "MUTE".into()
-    } else {
-        format!("Vol {}%", app.config.volume)
-    };
     // (text, priority): lowest priority drops first until the row fits beside the volume.
     let (hints, gap): (&[(&str, u8)], &str) = if compact {
         (
@@ -165,7 +164,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             "    ",
         )
     };
-    let limit = (w as usize).saturating_sub(volume.len() + 1);
+    let limit = vol_room(buf, x, bar + 2, w) as usize;
     let mut keep = hints.len() as u8;
     let hints = loop {
         let row: Vec<&str> = hints
@@ -180,18 +179,6 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         keep -= 1;
     };
     put(buf, x, bar + 2, &fit(&hints, limit), limit, muted);
-    put(
-        buf,
-        right - volume.len() as u16,
-        bar + 2,
-        &volume,
-        volume.len(),
-        if app.config.muted {
-            theme.bold(theme.warning)
-        } else {
-            fg
-        },
-    );
     if let Some(s) = status_text(app) {
         status_row(buf, x, bar + 1, w, &s, theme);
     }

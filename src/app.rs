@@ -1474,4 +1474,79 @@ mod tests {
             .collect();
         assert_eq!(names, ["2.wav", "10.wav", "1.wav"], "playlist order");
     }
+
+    /// Text of the 8-cell volume field and of the whole screen, at `vol_rect`.
+    fn vol_at(app: &App, w: u16, h: u16) -> (String, String) {
+        use ratatui::{Terminal, backend::TestBackend};
+        let theme = crate::ui::theme::Theme::by_name("aura");
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| crate::ui::draw_with_theme(f, app, &theme))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let v = crate::ui::vol_rect(*buf.area());
+        // One blank cell on the left: nothing runs into the readout.
+        let field = (v.x - 1..v.right())
+            .map(|x| buf[(x, v.y)].symbol())
+            .collect();
+        let all = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (field, all)
+    }
+
+    #[test]
+    fn volume_stays_in_one_spot_on_every_screen() {
+        let screens: [(&str, Panel, bool, bool); 6] = [
+            ("listening", Panel::Listening, false, false),
+            ("queue", Panel::Queue, false, false),
+            ("library", Panel::Library, false, false),
+            ("search", Panel::Library, true, false),
+            ("visualizer", Panel::Visualizer, false, false),
+            ("fullscreen", Panel::Listening, false, true),
+        ];
+        for (name, focus, search, fs) in screens {
+            for (w, h) in [(110, 32), (80, 24), (60, 20), (50, 15)] {
+                let mut rt = queued(12, 2);
+                rt.app.focus = focus;
+                rt.app.fullscreen = fs;
+                rt.app.library.search = search.then(String::new);
+                rt.app.status = Some("A status long enough to reach the volume readout".into());
+                let ctx = format!("{name} {w}x{h}");
+                let check = |rt: &Runtime, want: &str, step: &str| {
+                    let (field, all) = vol_at(&rt.app, w, h);
+                    assert_eq!(field, format!(" {want:<8}"), "{ctx} {step}:\n{all}");
+                    assert_eq!(all.matches("VOL").count(), 1, "{ctx} {step}:\n{all}");
+                    assert!(!all.contains("Vol "), "{ctx} {step}:\n{all}");
+                };
+                check(&rt, "VOL 70%", "start");
+                for (action, want) in [
+                    (Action::VolumeBy(5), "VOL 75%"),
+                    (Action::VolumeBy(-5), "VOL 70%"),
+                    (Action::ToggleMute, "VOL MUTE"),
+                    (Action::ToggleMute, "VOL 70%"),
+                ] {
+                    rt.handle_action(action);
+                    check(&rt, want, &format!("{action:?}"));
+                }
+                for (v, want) in [(5, "VOL 5%"), (100, "VOL 100%")] {
+                    rt.app.config.volume = v;
+                    check(&rt, want, want);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_typing_keeps_plus_minus_and_shows_volume() {
+        let mut rt = queued(3, 0);
+        rt.app.focus = Panel::Library;
+        key(&mut rt, KeyCode::Char('/'));
+        for c in "a+-".chars() {
+            key(&mut rt, KeyCode::Char(c));
+        }
+        assert_eq!(rt.app.library.search.as_deref(), Some("a+-"));
+        assert_eq!(rt.app.config.volume, 70);
+        assert_eq!(vol_at(&rt.app, 80, 24).0, " VOL 70% ");
+    }
 }

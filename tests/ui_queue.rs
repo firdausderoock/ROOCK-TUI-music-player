@@ -50,7 +50,7 @@ fn listening_hint_row_shows_queue_key_without_hitting_volume() {
         let ctx = format!("{w}x{h}");
         let row = rows
             .iter()
-            .find(|r| r.contains("Vol 70%"))
+            .find(|r| r.contains("VOL 70%"))
             .unwrap_or_else(|| panic!("{ctx}: no volume\n{}", rows.join("\n")));
         assert!(row.contains("Shift+Tab Queue"), "{ctx}: {row}");
         assert!(row.contains("Space Play"), "{ctx}: {row}");
@@ -59,7 +59,7 @@ fn listening_hint_row_shows_queue_key_without_hitting_volume() {
             "{ctx}: hints cut instead of dropped: {row}"
         );
         let hints_end = row.find("Shift+Tab Queue").unwrap() + "Shift+Tab Queue".len();
-        assert!(hints_end < row.find("Vol 70%").unwrap(), "{ctx}: {row}");
+        assert!(hints_end < row.find("VOL 70%").unwrap(), "{ctx}: {row}");
         match w {
             110 => assert!(
                 row.contains("T Theme") && row.contains("N Next"),

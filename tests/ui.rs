@@ -772,7 +772,7 @@ fn listening_view() {
             "4 / 30",
             "01:42",
             "04:03",
-            "Vol 70%",
+            "VOL 70%",
         ] {
             assert!(view.contains(s), "{s}: {view}");
         }

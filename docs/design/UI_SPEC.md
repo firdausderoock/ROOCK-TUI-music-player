@@ -43,7 +43,7 @@ One rounded frame holds the whole app. Inside it there are no panel boxes, only 
 | Per-row spectrum gradient + peak caps | Bars are coloured by **row**, not by bar (`gradient[0]` at the bottom to `gradient[5]` at the top). Full rows use `▇` so the bars look segmented. The peak cap is `▔` in the new `peak` role. |
 | Log-frequency axis | Kept: it is the existing `freq_axis`. |
 | `LIVE SPECTRUM / FFT 4096` label | Section label `SPECTRUM / FFT {fft_size}` on the left, `● LIVE` on the right. |
-| 2-row transport | Row 1: `01:42 ━━━━●──── 04:03`. Row 2: `VOL 70%` · `⏮ ⏸ ⏭` · `12 / 248`. |
+| 2-row transport | Row 1: `01:42 ━━━━●──── 04:03`. Row 2: `12 / 248` · `⏮ ⏸ ⏭`. `VOL 70%` has its own fixed spot (§4.13). |
 | `RUST / NATIVE TUI ● OFFLINE` header | Right side of the top border: `▶ PLAYING / ⇄ SHUF / ↻ OFF ─ ● OFFLINE`. |
 | Mint on near-black | Becomes the new default theme `aura`. |
 
@@ -267,7 +267,7 @@ Role notation: `fg-role on bg-role`. When no bg role is given, the bg is `bg`. *
 | Repeat | `↻ OFF` / `↻ ALL` / `↻ ONE`: `accent2` when not OFF, else `dim` | |
 | Audio | `● OFFLINE` (dot `accent2`, word `dim`), after a `─`. If there is no output device: `⚠ NO AUDIO` in `warning` **B** in the same slot. That badge never drops. | |
 
-`VOL` leaves the header. It is now on transport row 2.
+`VOL` leaves the header. It has one fixed spot at the bottom right of every screen (§4.13).
 
 Right edge: the right group ends 2 cells before `╮` (`… OFFLINE ─╮`).
 
@@ -398,15 +398,16 @@ Bar layout:
 
 Row 2:
 ```
-VOL 70%                 ⏮   ⏸   ⏭                 12 / 248
+12 / 248                ⏮   ⏸   ⏭
 ```
 
-- **Left:** `VOL ` in `dim`, then `70%` in `accent` **B**. When muted: `VOL ` + `MUTE` in `warning` **B**.
+- **Left:** `{current+1}` in `fg` **B**, then ` / {len}` in `dim`. Empty queue: `– / 0`.
 - **Centre:**
   - `⏮   ⏸   ⏭`, 3 spaces between glyphs, 7 cells wide, starting at `inner_x + (inner_w − 7) / 2`
   - the middle glyph is `⏸` while playing, `▶` when paused or stopped
   - `⏮ ⏭` in `fg`; the middle glyph in `accent` **B**
-- **Right:** `{current+1}` in `fg` **B**, then ` / {len}` in `dim`. Empty queue: `– / 0`.
+  - hidden when it would touch the position or the volume readout (§4.13)
+- The volume is not part of the transport. It has one fixed spot on every screen (§4.13).
 
 Glyphs:
 - U+23EE ⏮, U+23F8 ⏸, U+23ED ⏭ are text-presentation, unicode-width 1.
@@ -474,6 +475,23 @@ All centred. The visualizer section stays below it, showing the baseline.
 ### 4.12 Too-small message
 
 Unchanged text, in `warning` on `bg`.
+
+### 4.13 Volume readout (every screen)
+
+```
+│ › Added 3 songs to queue                                   VOL 70%  │
+╰─ [d] Remove [c] Mark … ─────────────────────────────────────────────╯
+```
+
+- One spot in every layout (Listening, console, compact, fullscreen): row **H−2**, cells
+  **W−10 … W−3** (an 8-cell field, ending 2 cells before the right edge).
+- `VOL ` in `dim`, then `70%` in `accent` **B**; muted: `VOL ` + `MUTE` in `warning` **B**.
+  The text is left-aligned in the field, so `VOL` never moves at 5%, 70% or 100%.
+- The cell before the field and any unused field cells are blank (in fullscreen this breaks
+  the rule above the status bar).
+- Whatever else shares row H−2 (Listening hints, status row, transport row 1 or 2) stops 1
+  cell before the field. Only overlays (help, file browser) may cover it.
+- Drawn after the layout, before overlays.
 
 ---
 
@@ -704,7 +722,7 @@ Text pairs must pass: body ≥ 4.5, dim ≥ 3.0. `rule`, `peak`, `grad0` are non
 | Panel titles ` QUEUE · 12 ` in accent2/accent **B** | Section label: dim, or a chip when focused |
 | Header row ` R O O C K ` + tagline | Inside the top border, `◈ R O O C K` + tagline (§4.1) |
 | Header `▶ PLAYING  ⇄ SHUF  ↻ OFF` | Same badges, ` / `-separated, right side of the top border |
-| Header `VOL 70%` | Transport row 2, left |
+| Header `VOL 70%` | Fixed spot, row H−2 at the right (§4.13) |
 | Header `⚠ NO AUDIO` | Same text, in the OFFLINE slot, never dropped |
 | — | New `● OFFLINE` badge (dot `accent2`) |
 | Left column QUEUE 40/50/56% | Fixed `L` = 37/28, or half when library focused (§2.2) |
@@ -723,7 +741,7 @@ Text pairs must pass: body ≥ 4.5, dim ≥ 3.0. `rule`, `peak`, `grad0` are non
 | Peak `▔` in accent2 | `▔` in `peak` |
 | Frequency axis | Unchanged |
 | Foot box status line (accent2) | Status row `› msg` (§4.7) |
-| Foot progress `▶ 00:01 ━━●── 00:02   VOL 70%` | Transport rows 1–2 (§4.6). The state icon moves to the ⏸/▶ glyph. |
+| Foot progress `▶ 00:01 ━━●── 00:02   VOL 70%` | Transport rows 1–2 (§4.6); the volume has its own spot (§4.13). The state icon moves to the ⏸/▶ glyph. |
 | Foot hint line `[O] Open …` | In the bottom border (§4.8) |
 | Compact header / status / progress / list / vis / hints | §2.5 |
 | Fullscreen vis + bar `▶ pos / dur  title … MODE  [F] exit  [V] mode` | Same content, with a rule above it (§2.7, §4.11) |
